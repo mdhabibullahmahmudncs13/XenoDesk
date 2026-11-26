@@ -156,6 +156,68 @@ Images are `backend/Dockerfile` (API and worker share it) and `frontend/Dockerfi
 Neither terminates TLS; put a reverse proxy in front of ports 8001 and 3000 for a real
 deployment, and keep `backend/.env` out of the image (it is in `.dockerignore`).
 
+## Deployment (single host)
+
+The `deploy/` overlay turns this compose project into a single-origin deployment:
+`deploy/docker-compose.override.yml` switches `api`/`worker` to production settings and
+adds nginx, and `deploy/nginx.conf` serves the frontend at `/` and the API at `/api/`
+(plus `/health` and the `/mcp/` servers) from the same host. Because the browser only
+ever talks to one origin, the API's loopback-only CORS allowlist is never consulted
+and no application setting has to change.
+
+```bash
+cp backend/.env.example backend/.env    # then set JWT_SECRET to 32+ random characters
+
+docker compose -f docker-compose.yml -f deploy/docker-compose.override.yml \
+  --profile app up -d --build
+```
+
+- Run it from the repository root: the overlay's `./deploy/nginx.conf` bind mount
+  resolves against the project directory, which is the directory of the first compose
+  file.
+- Only port 80 is published. nginx proxies to `frontend:3000` and `api:8001` over the
+  compose network, so the API is not reachable directly, and it resolves those
+  upstreams per request through Docker's DNS, so it starts even while a service is
+  still coming up.
+- `api` and `worker` run with `ENVIRONMENT=production` and `DEBUG=false`; secrets still
+  come from `backend/.env` (`JWT_SECRET`, provider keys), and container URLs come from
+  `docker-compose.yml`.
+- `NEXT_PUBLIC_API_BASE` is inlined into the browser bundle, so it is fixed at build
+  time. The overlay leaves it **empty**, which means "same origin": the bundle calls
+  `/api/v1/...` relative to whatever host served the page, so one image works behind the
+  bare IP, a tunnel, or a future domain with no rebuild. Only set it when the API is on a
+  different origin from the site:
+
+  ```bash
+  NEXT_PUBLIC_API_BASE=https://api.example.com \
+    docker compose -f docker-compose.yml -f deploy/docker-compose.override.yml \
+    --profile app build frontend
+  ```
+
+- The base file still publishes the infrastructure ports (Postgres 55432, Redis 56379,
+  Mongo 57017, MailHog, Ollama). On an internet-facing host, drop those mappings or
+  keep the host firewall closed to them.
+- nginx speaks plain HTTP on port 80 and does not terminate TLS. Put a TLS terminator
+  in front of it for a real domain and allow the matching inbound TCP port; sessions
+  live in `localStorage`, so the origin must stay stable.
+- If the provider's security list still blocks port 80, the stack is reachable through a
+  Cloudflare quick tunnel without changing any cloud setting. The URL changes on every
+  restart, so treat it as a stopgap until the inbound rule exists:
+
+  ```bash
+  cloudflared tunnel --url http://localhost:80 --no-autoupdate
+  ```
+- Pushes to `master` deploy this on their own once CI is green
+  ([`deploy.yml`](.github/workflows/deploy.yml)); the command above is the same
+  sequence run by hand, and is what the workflow does on the host.
+
+Check it, then create the first account at `/signup`:
+
+```bash
+curl http://127.0.0.1/health/ready    # {"status":"ok","database":"ok"}
+curl -I http://127.0.0.1/             # 200, the frontend
+```
+
 ## MCP servers
 
 The seven read-only MCP servers are an optional extra: `pip install -e ".[mcp]"`. Without
@@ -210,8 +272,52 @@ npx tsc --noEmit
 npm run build
 ```
 
-CI runs `ruff`, the unit suite and the frontend build on every push and pull request
-([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+## CI/CD
+
+Two workflows live in [`.github/workflows/`](.github/workflows).
+
+**`ci.yml`** runs on every push to `master` and every pull request, and cancels runs
+superseded by a newer push:
+
+| Job | What it proves |
+| :--- | :--- |
+| Backend — lint and unit tests | `ruff` is clean and the fast suite passes with no services running |
+| Backend — integration tests | `pgvector/pgvector:pg16` and `redis:7-alpine` service containers; `alembic upgrade head` creates the schema and the `xenovarients_app` role, then all 326 tests run — RLS, tenant isolation, API round-trips — against a real database |
+| Frontend — typecheck and build | `npm ci`, the production dependency audit, `tsc --noEmit` and `next build` |
+| Images — build and compose validation | both Dockerfiles build, and the production overlay passes `docker compose config` |
+
+**`deploy.yml`** deploys after a green `ci.yml` run on `master`, or on manual dispatch.
+It fetches `origin/master`, resets the host checkout, rebuilds and restarts the stack
+with the overlay, then waits for `/health/ready` on the host and on the public origin. A
+health check that does not pass fails the run and prints the API and nginx log tails.
+
+Repository secrets:
+
+| Secret | Purpose |
+| :--- | :--- |
+| `DEPLOY_HOST` | Hostname or IP of the server |
+| `DEPLOY_USER` | SSH user (needs `docker` group membership) |
+| `DEPLOY_SSH_KEY` | Private key for that user |
+| `DEPLOY_PATH` | Optional checkout path, default `~/xenodesk` |
+
+The host needs `git`, Docker and the compose plugin, and `DEPLOY_PATH` must be a clone
+of this repository whose `origin` the deploy user can fetch — the public HTTPS URL needs
+no credentials. `backend/.env` is untracked, so the deploy's `git reset --hard` leaves it
+in place; if the path currently holds an unpacked copy rather than a clone, move it
+aside, clone once and copy `backend/.env` back:
+
+```bash
+git clone <this repository> ~/xenodesk && mv ~/old-copy/backend/.env ~/xenodesk/backend/.env
+```
+
+`ssh-keyscan` records the host key on first use; if you would rather pin it, add a
+`DEPLOY_KNOWN_HOSTS` secret and append that instead of the `ssh-keyscan` line.
+
+Two checks are deliberately not gates yet: `mypy` is configured strict in
+`backend/pyproject.toml` but the code does not pass it (18 errors in `xenovarients`,
+26 with tests), and `npm run lint` fails under Next 16, which removed `next lint`
+(it now reads `lint` as a directory). Adding either today would only create a
+permanently red job.
 
 ## Layout
 
@@ -229,6 +335,7 @@ frontend/
   src/app/         routes
   src/components/  screens, including SourcingWorkspace (onboarding + research)
   src/styles/      one global stylesheet
+deploy/            production overlay: compose override and the nginx single-origin config
 docs/              PRD, TRD, ERD, architecture, runbook and feature specs
 ```
 

@@ -1,0 +1,83 @@
+name: Deploy
+
+# Runs after a green CI run on master, so nothing reaches the host that did not pass
+# lint, the full test suite and a frontend build. `workflow_dispatch` re-deploys the
+# current master by hand.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy master to the host
+    runs-on: ubuntu-latest
+    environment: production
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push')
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Load the deploy key
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          chmod 600 ~/.ssh/known_hosts
+
+      # The host only ever runs the overlay reviewed in this repository. `-f` also
+      # disables compose's automatic docker-compose.override.yml lookup, so a stray
+      # file left on the host cannot change what gets deployed.
+      - name: Deploy
+        run: |
+          ssh -i ~/.ssh/deploy_key "$DEPLOY_USER@$DEPLOY_HOST" \
+            "DEPLOY_PATH='$DEPLOY_PATH' bash -s" <<'REMOTE'
+          set -euo pipefail
+          cd "${DEPLOY_PATH:-$HOME/xenodesk}"
+
+          git fetch --prune --depth=1 origin master
+          git reset --hard origin/master
+
+          compose() {
+            docker compose -f docker-compose.yml -f deploy/docker-compose.override.yml \
+              --profile app "$@"
+          }
+
+          compose up -d --build
+          # Dangling layers from the previous build; the volumes are untouched.
+          docker image prune -f >/dev/null
+
+          for attempt in $(seq 1 30); do
+            if curl -fsS --max-time 3 http://127.0.0.1/health/ready; then
+              echo
+              echo "ready after ${attempt} attempt(s)"
+              exit 0
+            fi
+            sleep 5
+          done
+
+          echo "health check did not pass; last 50 lines of api and web logs:" >&2
+          compose logs --tail 50 api web >&2
+          exit 1
+          REMOTE
+
+      - name: Verify the public origin
+        run: curl -fsS --max-time 10 "http://$DEPLOY_HOST/health/ready"
