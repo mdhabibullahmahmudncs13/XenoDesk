@@ -24,8 +24,9 @@ from xenovarients.models.outbound import (
 )
 from xenovarients.models.platform import JobType
 from xenovarients.models.restock import BatchState, RestockBatch, RestockEvent
+from xenovarients.models.tenancy import Business
 from xenovarients.platform import channels
-from xenovarients.platform.channels import build_adapters
+from xenovarients.platform.channels import MessengerAdapter, build_adapters
 from xenovarients.platform.eligibility import load_rules
 from xenovarients.platform.graph.copurchase import project_business_to_neo4j
 from xenovarients.platform.inbound_processing import process_pending_events
@@ -49,6 +50,15 @@ async def retry_delivery(session: AsyncSession, payload: dict[str, Any]) -> None
         raise ValueError("retry_delivery needs a business_id in its payload.")
 
     adapters = build_adapters()
+    business = await session.get(Business, UUID(str(business_id)))
+    if (
+        business is not None
+        and isinstance(business.settings, dict)
+        and business.settings.get("meta_page_access_token")
+    ):
+        adapters["messenger"] = MessengerAdapter(
+            page_access_token=str(business.settings["meta_page_access_token"])
+        )
     wanted: list[str] = payload.get("channels") or list(adapters)
 
     redis = _redis()

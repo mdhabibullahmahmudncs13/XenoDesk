@@ -115,6 +115,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
         </nav>
         <div className="sidebar-footer">
           <Link className="settings-link" href="/settings/profile">Profile settings</Link>
+          {canManage && <Link className="settings-link" href="/settings/integrations">Meta Business Suite</Link>}
           {canManage && <Link className="settings-link" href="/settings">Admin settings</Link>}
         </div>
       </aside>

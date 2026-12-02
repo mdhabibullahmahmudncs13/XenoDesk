@@ -15,6 +15,7 @@ from xenovarients.api import (
     events,
     genome,
     genome_import,
+    integrations,
     notifications,
     restock,
     review_permissions,
@@ -111,6 +112,7 @@ def create_app() -> FastAPI:
     app.include_router(reviews.router)
     app.include_router(review_permissions.router)
     app.include_router(sourcing.router)
+    app.include_router(integrations.router)
     app.include_router(webhooks.router)
 
     if mcp_app is not None:

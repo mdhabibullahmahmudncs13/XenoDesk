@@ -9,6 +9,7 @@ import { Dashboard } from "../../components/Dashboard";
 import { SourcingWorkspace } from "../../components/SourcingWorkspace";
 import { BatchPreview } from "../../components/BatchPreview";
 import { GenomeOverview } from "../../components/GenomeOverview";
+import { MetaBusinessSuite } from "../../components/MetaBusinessSuite";
 import { Notifications } from "../../components/Notifications";
 import { RepeatBuyers } from "../../components/RepeatBuyers";
 import { RestockEvents } from "../../components/RestockEvents";
@@ -94,7 +95,8 @@ const screens: Record<string, { title: string; endpoint?: string; blocked?: bool
     title: "Notifications",
     endpoint: "/api/v1/notifications",
   },
-  settings: { title: "Settings", endpoint: "/api/v1/creator-commerce/reviews/settings" },
+  settings: { title: "Settings" },
+  "settings/integrations": { title: "Meta Business Suite" },
   "settings/account": { title: "Account settings", endpoint: "/api/v1/auth/me" },
   "settings/profile": { title: "Sourcing profile" },
   chat: { title: "Chat", endpoint: "/api/v1/agent-workspace/faqs" },
@@ -133,6 +135,8 @@ export default async function RoutedScreen({
   if (key === "customer-genome/history") return <CustomerHistory />;
   if (key === "customer-genome") return <GenomeOverview />;
   if (key === "notifications") return <Notifications />;
+  if (key === "settings/integrations") return <MetaBusinessSuite />;
+  if (key === "settings") return <MetaBusinessSuite showReviewLink />;
   if (key === "customer-genome/repeat-buyers") return <RepeatBuyers />;
   if (
     key === "customer-genome/product-interests" ||

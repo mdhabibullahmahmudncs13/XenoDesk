@@ -206,6 +206,7 @@ async def process_event_attachments(
     *,
     downloader: MediaDownloader | None = None,
     storage_dir: Path | None = None,
+    page_access_token: str | None = None,
 ) -> list[dict[str, Any]]:
     """Download pending media attachments on `event` and extract text/transcripts."""
     raw = getattr(event, "attachments", None)
@@ -234,8 +235,9 @@ async def process_event_attachments(
             continue
 
         kind = str(item.get("type") or "file").lower()
+        token = page_access_token or settings.meta_page_access_token
         try:
-            data, fetched_mime = await fetch(url, settings.meta_page_access_token)
+            data, fetched_mime = await fetch(url, token)
         except Exception as exc:  # noqa: BLE001 — media failure must not drop message
             logger.warning("Inbound media download failed: %s", exc)
             item["status"] = "download_failed"

@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from xenovarients.models.messaging import InboundMessageEvent
+from xenovarients.models.tenancy import Business
 from xenovarients.platform.bubbles import BubbleOutcome, process_inbound_event
 from xenovarients.platform.inbound_media import process_event_attachments
 from xenovarients.platform.review_matching import match_review_reply
@@ -55,8 +56,15 @@ async def process_pending_events(
     bubbles_created = 0
     qualified = 0
 
+    business = await session.get(Business, business_id)
+    page_token = (
+        str(business.settings.get("meta_page_access_token") or "")
+        if business is not None and isinstance(business.settings, dict)
+        else ""
+    ) or None
+
     for event in events:
-        await process_event_attachments(event)
+        await process_event_attachments(event, page_access_token=page_token)
         outcome = await process_inbound_event(
             session, business_id=business_id, event=event, redis=redis
         )
@@ -83,7 +91,13 @@ async def process_one_event(
     redis: Any | None = None,
 ) -> BubbleOutcome:
     """Process one event and mark it done. Used by the job handler."""
-    await process_event_attachments(event)
+    business = await session.get(Business, business_id)
+    page_token = (
+        str(business.settings.get("meta_page_access_token") or "")
+        if business is not None and isinstance(business.settings, dict)
+        else ""
+    ) or None
+    await process_event_attachments(event, page_access_token=page_token)
     outcome = await process_inbound_event(
         session, business_id=business_id, event=event, redis=redis
     )
