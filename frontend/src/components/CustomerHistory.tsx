@@ -248,7 +248,7 @@ function HistoryView() {
             </div>
           </div>
 
-          <form key={customerId} className="cg-toolbar" method="get" action="/customer-genome/history"
+          <form key={`history-filters-${customerId}`} className="cg-toolbar" method="get" action="/customer-genome/history"
             aria-label="Filter order history" onSubmit={applyFilters}>
             <label className="cg-field">
               <span>From</span>
