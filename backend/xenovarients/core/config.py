@@ -82,6 +82,13 @@ class Settings(BaseSettings):
     # --- Provider secrets (optional until the corresponding feature is enabled) ---
     meta_app_secret: str | None = None
     meta_app_id: str | None = None
+    meta_verify_token: str | None = None
+    meta_page_access_token: str | None = None
+    inbound_media_storage_dir: str = "/tmp/xenodesk-inbound-media"
+    inbound_media_max_bytes: int = 25 * 1024 * 1024
+    inbound_media_timeout_seconds: float = 20.0
+    ollama_vision_model: str | None = None
+    whisper_command: str | None = None
     sms_gateway_key: str | None = None
     email_api_key: str | None = None
     email_from_domain: str | None = None

@@ -182,17 +182,29 @@ async def _upsert_bubble(
     bubble.last_purchase_at = figures.last_purchase_at
     bubble.data_as_of = figures.data_as_of
     bubble.last_message_at = event.received_at
-    bubble.last_message_preview = _preview(event.content)
+    bubble.last_message_preview = _preview(event.content, getattr(event, "attachments", None))
     bubble.link_customer_offered = False
     await session.flush()
     return bubble
 
 
-def _preview(content: str | None) -> str | None:
-    """A short excerpt of the message, for the bubble."""
-    if not content:
+def _preview(
+    content: str | None, attachments: list[dict[str, Any]] | None = None
+) -> str | None:
+    """A short excerpt of the message or media attachment summary, for the bubble."""
+    parts: list[str] = []
+    if content and content.strip():
+        parts.append(content.strip())
+    if attachments:
+        for att in attachments:
+            if not isinstance(att, dict):
+                continue
+            kind = str(att.get("type") or "file").capitalize()
+            extracted = str(att.get("extracted_text") or "").strip()
+            parts.append(f"[{kind}] {extracted}" if extracted else f"[{kind} attachment]")
+    if not parts:
         return None
-    text = content.strip()
+    text = " ".join(parts)
     if len(text) <= PREVIEW_LENGTH:
         return text
     return text[: PREVIEW_LENGTH - 1] + "…"

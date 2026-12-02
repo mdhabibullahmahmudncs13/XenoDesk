@@ -4,6 +4,7 @@ import enum
 import uuid
 from datetime import datetime
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
     JSON,
@@ -125,6 +126,9 @@ class InboundMessageEvent(Base, TenantScopedMixin, TimestampMixin):
     direction: Mapped[str] = mapped_column(String(16), nullable=False, default="inbound")
     message_id: Mapped[str | None] = mapped_column(String(255))
     content: Mapped[str | None] = mapped_column(Text)
+    attachments: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON(), nullable=False, default=list, server_default="[]"
+    )
     # Provider timestamp — qualification compares against this, not processing time (CG-06).
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

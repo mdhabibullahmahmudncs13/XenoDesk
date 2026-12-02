@@ -143,3 +143,102 @@ async def test_unknown_channel_is_not_found(client: AsyncClient, businesses):
         headers=_sign(_payload()),
     )
     assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_meta_webhook_verify_token_and_multimedia_ingest(
+    client: AsyncClient, businesses, tenant_session_factory, monkeypatch
+):
+    from sqlalchemy import select
+
+    from xenovarients.core.config import get_settings
+    from xenovarients.models.messaging import InboundMessageEvent
+    from xenovarients.models.platform import JobType, ScheduledJob
+
+    business_one, _ = businesses
+    monkeypatch.setenv("META_VERIFY_TOKEN", "my-verify-tok")
+    get_settings.cache_clear()
+    try:
+        bad_verify = await client.get(
+            f"/webhooks/messaging/messenger/{business_one.id}"
+            "?hub.challenge=chal123&hub.verify_token=wrong"
+        )
+        assert bad_verify.status_code == 401
+
+        ok_verify = await client.get(
+            f"/webhooks/messaging/messenger/{business_one.id}"
+            "?hub.challenge=chal123&hub.verify_token=my-verify-tok"
+        )
+        assert ok_verify.status_code == 200
+        assert ok_verify.text == "chal123"
+    finally:
+        monkeypatch.delenv("META_VERIFY_TOKEN", raising=False)
+        get_settings.cache_clear()
+
+    meta_body = json.dumps(
+        {
+            "object": "page",
+            "entry": [
+                {
+                    "id": "page-1",
+                    "messaging": [
+                        {
+                            "sender": {"id": "psid-777"},
+                            "timestamp": 1760000005000,
+                            "message": {
+                                "mid": f"mid-{uuid.uuid4().hex[:8]}",
+                                "text": "Sent voice & photo",
+                                "attachments": [
+                                    {
+                                        "type": "image",
+                                        "payload": {"url": "https://cdn.fbsbx.com/a.png"},
+                                    },
+                                    {
+                                        "type": "video",
+                                        "payload": {"url": "https://cdn.fbsbx.com/b.mp4"},
+                                    },
+                                ],
+                            },
+                        }
+                    ],
+                }
+            ],
+        }
+    ).encode()
+    sig = hmac.new(SECRET.encode(), meta_body, hashlib.sha256).hexdigest()
+    resp = await client.post(
+        f"/webhooks/messaging/messenger/{business_one.id}",
+        content=meta_body,
+        headers={"X-Hub-Signature-256": f"sha256={sig}"},
+    )
+    assert resp.status_code == 202, resp.text
+    assert resp.json()["stored"] == 1
+
+    s = await tenant_session_factory(business_one.id)
+    try:
+        events = list(
+            (
+                await s.execute(
+                    select(InboundMessageEvent).where(
+                        InboundMessageEvent.business_id == business_one.id,
+                        InboundMessageEvent.channel == "messenger",
+                    )
+                )
+            ).scalars()
+        )
+        assert len(events) >= 1
+        latest = events[-1]
+        assert [a["type"] for a in latest.attachments] == ["image", "video"]
+        jobs = list(
+            (
+                await s.execute(
+                    select(ScheduledJob).where(
+                        ScheduledJob.business_id == business_one.id,
+                        ScheduledJob.job_type == JobType.process_inbound.value,
+                    )
+                )
+            ).scalars()
+        )
+        assert len(jobs) >= 1
+    finally:
+        await s.close()

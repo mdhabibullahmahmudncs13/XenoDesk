@@ -9,11 +9,13 @@ after the response — a provider that waits for slow processing will time out a
 retry, and the retry must not create a second event.
 """
 
+import hmac
 import uuid
 
 from fastapi import APIRouter, Header, Request, Response
 
 from xenovarients.api.errors import BadRequest, NotFound, Unauthorized
+from xenovarients.core.config import get_settings
 from xenovarients.db.session import SessionLocal
 from xenovarients.db.tenant import (
     bind_tenant,
@@ -71,7 +73,9 @@ async def receive_messaging_webhook(
             business = await session.get(Business, business_id)
             if business is None:
                 raise NotFound("Business not found.")
-            secret = business.webhook_secret
+            secret = business.webhook_secret or (
+                get_settings().meta_app_secret if channel == "messenger" else ""
+            )
             if not secret:
                 raise Unauthorized("This business has no webhook secret configured.")
 
@@ -112,9 +116,20 @@ async def messaging_webhook_verify(
     business_id: uuid.UUID,
     request: Request,
 ) -> Response:
-    """Provider handshake: echo the challenge so the provider can verify the URL."""
+    """Provider handshake: validate optional verify token and echo the challenge."""
     params = dict(request.query_params)
     challenge = params.get("hub.challenge") or params.get("challenge")
     if challenge is None:
         raise BadRequest("Missing challenge parameter.")
+    if channel == "messenger":
+        settings = get_settings()
+        expected_token = settings.meta_verify_token
+        async with SessionLocal() as session:
+            business = await session.get(Business, business_id)
+            if business is not None and isinstance(business.settings, dict):
+                expected_token = business.settings.get("meta_verify_token") or expected_token
+        if expected_token:
+            provided = params.get("hub.verify_token") or ""
+            if not hmac.compare_digest(provided, str(expected_token)):
+                raise Unauthorized("Webhook verify token mismatch.")
     return Response(content=challenge, media_type="text/plain")

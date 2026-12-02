@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from xenovarients.models.messaging import InboundMessageEvent
 from xenovarients.platform.bubbles import BubbleOutcome, process_inbound_event
+from xenovarients.platform.inbound_media import process_event_attachments
 from xenovarients.platform.review_matching import match_review_reply
 
 
@@ -55,6 +56,7 @@ async def process_pending_events(
     qualified = 0
 
     for event in events:
+        await process_event_attachments(event)
         outcome = await process_inbound_event(
             session, business_id=business_id, event=event, redis=redis
         )
@@ -81,6 +83,7 @@ async def process_one_event(
     redis: Any | None = None,
 ) -> BubbleOutcome:
     """Process one event and mark it done. Used by the job handler."""
+    await process_event_attachments(event)
     outcome = await process_inbound_event(
         session, business_id=business_id, event=event, redis=redis
     )

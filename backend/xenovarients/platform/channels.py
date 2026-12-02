@@ -197,25 +197,50 @@ class MessengerAdapter:
     """
 
     channel = "messenger"
+    _MEDIA_TYPES = frozenset({"image", "audio", "video", "file"})
 
     def __init__(self, page_access_token: str | None = None) -> None:
-        self.page_access_token = page_access_token
+        settings = get_settings()
+        self.page_access_token = (
+            page_access_token if page_access_token is not None else settings.meta_page_access_token
+        )
 
     def eligibility(self) -> str | None:
         if not self.page_access_token:
             return "messenger_page_token_not_configured"
         return None
 
-    def send(self, *, to_address: str, body: str, reference: str) -> SendResult:
+    def send(
+        self,
+        *,
+        to_address: str,
+        body: str,
+        reference: str,
+        attachment_type: str | None = None,
+        attachment_url: str | None = None,
+    ) -> SendResult:
         if not self.page_access_token:
             return SendResult(ok=False, error_code="messenger_page_token_not_configured")
+
+        message: dict[str, Any]
+        if attachment_type and attachment_url:
+            if attachment_type not in self._MEDIA_TYPES:
+                return SendResult(ok=False, error_code="unsupported_attachment_type")
+            message = {
+                "attachment": {
+                    "type": attachment_type,
+                    "payload": {"url": attachment_url, "is_reusable": True},
+                }
+            }
+        else:
+            message = {"text": body}
 
         status, payload = _post(
             MESSENGER_SEND_URL,
             headers={"Authorization": f"Bearer {self.page_access_token}"},
             payload={
                 "recipient": {"id": to_address},
-                "message": {"text": body},
+                "message": message,
                 "messaging_type": "RESPONSE",
                 "message_tag": "ACCOUNT_UPDATE",
                 "client_ref": reference,

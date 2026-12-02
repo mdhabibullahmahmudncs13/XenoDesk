@@ -10,9 +10,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Tesseract OCR (English + Bangla) for supplier quote screenshot extraction.
+# Tesseract OCR (English + Bangla) and ffmpeg for quote OCR and Meta media processing.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-ben \
+    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-ben ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 # The read-only MCP servers are installed too: they mount inside the API process.
