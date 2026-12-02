@@ -347,3 +347,71 @@ th { color: var(--muted); font-size: 12px; text-transform: capitalize; }
 .bubble-detail dd { margin: 0; font-weight: 600; }
 @media (max-width: 1024px) { .cg-split { grid-template-columns: 1fr; } .cg-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cg-cards { grid-template-columns: 1fr; } }
 @media (max-width: 640px) { .cg-figures { grid-template-columns: 1fr; } .cg-toolbar input[type="search"] { max-width: none; } }
+
+/* Product Search & Marketplace Sourcing Hub */
+.sourcing-hub { display: grid; gap: 28px; }
+.hub-intro { color: var(--muted); margin: -12px 0 0; font-size: 15px; }
+
+.marketplace-section { display: grid; gap: 16px; }
+.marketplace-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.marketplace-section-head h2 { margin: 0; font-size: 18px; letter-spacing: -.02em; }
+
+.marketplace-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.marketplace-card { background: var(--surface); border-radius: 20px; padding: 20px; display: flex; flex-direction: column; justify-content: space-between; gap: 16px; border: 1px solid #dfe4d8; transition: transform 120ms ease, box-shadow 120ms ease; }
+.marketplace-card:hover { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(14, 15, 12, 0.05); }
+.marketplace-card-head { display: grid; gap: 6px; }
+.marketplace-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.marketplace-title-row h3 { margin: 0; font-size: 16px; font-weight: 700; color: var(--ink); }
+.marketplace-badge { display: inline-flex; align-items: center; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 3px 8px; border-radius: 6px; background: #eef2e9; color: #2d4523; }
+.marketplace-desc { font-size: 13px; color: var(--muted); margin: 0; line-height: 1.45; }
+.marketplace-note { font-size: 12px; color: #586553; background: #f6f8f4; border-radius: 8px; padding: 8px 10px; margin: 0; line-height: 1.4; border-left: 3px solid var(--brand); }
+.marketplace-actions { display: flex; gap: 8px; margin-top: auto; }
+.marketplace-actions .primary-action, .marketplace-actions .secondary-action { font-size: 13px; padding: 8px 14px; min-height: 38px; border-radius: 10px; text-align: center; }
+
+/* Importer Card & Form */
+.importer-section { background: var(--surface); border-radius: 24px; padding: 24px; display: grid; gap: 20px; border: 1px solid #dfe4d8; }
+.importer-section h2 { margin: 0; font-size: 18px; letter-spacing: -.02em; }
+.importer-fieldset { border: 1px solid #dfe4d8; border-radius: 16px; padding: 20px; display: grid; gap: 16px; margin: 0; }
+.importer-fieldset legend { font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: 0 8px; }
+.importer-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.importer-full { grid-column: 1 / -1; }
+.importer-field { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
+.importer-field span { font-size: 12px; color: var(--muted); font-weight: 400; }
+.importer-field input, .importer-field select { min-height: 44px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 10px 14px; font: inherit; }
+.currency-input-group { display: flex; gap: 8px; }
+.currency-input-group input { flex: 1; min-width: 0; }
+.currency-input-group select { width: 110px; flex: 0 0 110px; }
+.price-est-hint { font-size: 12px; color: #1c6b33; font-weight: 600; background: var(--brand-pale); border-radius: 8px; padding: 6px 10px; }
+
+/* Sourcing Comparison Table */
+.comparison-section { display: grid; gap: 16px; }
+.comparison-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.comparison-section-head h2 { margin: 0; font-size: 18px; letter-spacing: -.02em; }
+.comparison-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.comparison-kpi { background: var(--surface); border-radius: 16px; padding: 14px 18px; border: 1px solid #dfe4d8; display: grid; gap: 2px; }
+.comparison-kpi strong { font-size: 18px; letter-spacing: -.02em; color: var(--ink); }
+.comparison-kpi .muted { font-size: 12px; font-weight: 600; color: var(--muted); }
+
+.comparison-table-wrap { background: var(--surface); border-radius: 20px; overflow-x: auto; border: 1px solid #dfe4d8; }
+.comparison-table { width: 100%; border-collapse: collapse; text-align: left; font-size: 14px; }
+.comparison-table th { padding: 14px 18px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); border-bottom: 1px solid #dfe4d8; background: #fafcfa; }
+.comparison-table td { padding: 14px 18px; border-bottom: 1px solid #f0f4ec; vertical-align: middle; }
+.comparison-table tr:last-child td { border-bottom: 0; }
+.comparison-table tr:hover td { background: #fbfdfa; }
+.listing-title { font-weight: 600; color: var(--ink); display: block; max-width: 320px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.listing-link { color: #1c6b33; text-decoration: underline; text-underline-offset: 3px; }
+.listing-link:hover { color: #054d28; }
+.unit-price-highlight { font-weight: 700; font-variant-numeric: tabular-nums; color: #145224; font-size: 15px; }
+.action-delete-btn { background: transparent; border: 1px solid #e0c8c7; color: var(--danger); border-radius: 8px; padding: 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer; transition: background 120ms ease; }
+.action-delete-btn:hover { background: #fde8e8; }
+.action-delete-btn:disabled { opacity: .5; cursor: not-allowed; }
+
+@media (max-width: 1024px) {
+  .marketplace-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .comparison-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .marketplace-grid { grid-template-columns: 1fr; }
+  .importer-grid { grid-template-columns: 1fr; }
+  .comparison-kpis { grid-template-columns: 1fr; }
+}

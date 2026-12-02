@@ -358,7 +358,10 @@ async def add_cart_listing(
     session: AsyncSession = Depends(get_tenant_session),
 ) -> SourcingCartListing:
     listing = await session.scalar(
-        select(SourcingCartListing).where(SourcingCartListing.listing_id == body.listing_id)
+        select(SourcingCartListing).where(
+            SourcingCartListing.business_id == principal.business_id,
+            SourcingCartListing.listing_id == body.listing_id,
+        )
     )
     if listing is None:
         listing = SourcingCartListing(
@@ -372,19 +375,41 @@ async def add_cart_listing(
             shipping_estimate=body.shipping_estimate,
         )
         session.add(listing)
-        await session.commit()
-        await session.refresh(listing)
+    else:
+        listing.marketplace = body.marketplace
+        listing.title = body.title
+        listing.unit_price = body.unit_price
+        listing.currency = body.currency
+        listing.shipping_estimate = body.shipping_estimate
+    await session.commit()
+    await session.refresh(listing)
     return listing
 
 
 @router.delete("/cart/{listing_id}", status_code=204)
 async def remove_cart_listing(
     listing_id: str,
+    principal: Principal = Depends(get_principal),
     session: AsyncSession = Depends(get_tenant_session),
 ) -> None:
     listing = await session.scalar(
-        select(SourcingCartListing).where(SourcingCartListing.listing_id == listing_id)
+        select(SourcingCartListing).where(
+            SourcingCartListing.business_id == principal.business_id,
+            SourcingCartListing.listing_id == listing_id,
+        )
     )
+    if listing is None:
+        try:
+            uid = uuid.UUID(listing_id)
+            listing = await session.scalar(
+                select(SourcingCartListing).where(
+                    SourcingCartListing.business_id == principal.business_id,
+                    SourcingCartListing.id == uid,
+                )
+            )
+        except ValueError:
+            pass
+
     if listing is not None:
         await session.delete(listing)
         await session.commit()

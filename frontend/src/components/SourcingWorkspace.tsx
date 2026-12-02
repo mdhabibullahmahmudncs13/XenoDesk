@@ -106,6 +106,81 @@ const emptyProfile: Profile = {
 // person talking rather than a sequence of system prompts.
 const ASSISTANT = "Xeni";
 
+export const EXCHANGE_RATES: Record<string, number> = {
+  BDT: 1,
+  USD: 122,
+  CNY: 17.2,
+};
+
+export const TARGET_MARKETPLACES = [
+  {
+    id: "alibaba",
+    name: "Alibaba",
+    role: "Global B2B Wholesale",
+    badge: "Trade Assurance · Bulk MOQ",
+    description: "Primary international B2B platform for volume orders directly from verified Chinese and Asian manufacturers.",
+    portalUrl: "https://offer.alibaba.com/cps/dnqh1l8c?bm=cps&src=saf",
+    getSearchUrl: (k: string) =>
+      `https://offer.alibaba.com/cps/dnqh1l8c?bm=cps&src=saf&SearchText=${encodeURIComponent(k)}`,
+    note: "Prices in USD. MOQ applies. Air/Sea cargo clearance required.",
+  },
+  {
+    id: "dhgate",
+    name: "DHgate",
+    role: "Cross-Border Wholesale",
+    badge: "Low MOQ · English Catalog",
+    description: "Fast wholesale marketplace with smaller minimum orders, direct door-to-door shipping, and buyer protection.",
+    portalUrl: "https://www.dhgate.com/",
+    getSearchUrl: (k: string) =>
+      `https://www.dhgate.com/wholesale/search.do?act=search&sus=&searchkey=${encodeURIComponent(k)}`,
+    note: "Prices in USD. Lower minimum order requirements.",
+  },
+  {
+    id: "1688",
+    name: "1688 (Alibaba Domestic)",
+    role: "China Factory Wholesale",
+    badge: "Lowest Factory Prices",
+    description: "Alibaba's domestic wholesale marketplace. Real ex-factory rates without international middleman markup.",
+    portalUrl: "https://www.1688.com/",
+    getSearchUrl: (k: string) =>
+      `https://air.1688.com/k/search.html?keywords=${encodeURIComponent(k)}`,
+    note: "Prices in CNY (¥). Best sourced via Bangladeshi forwarding agent.",
+  },
+  {
+    id: "pinduoduo",
+    name: "Pinduoduo (Mobile)",
+    role: "Direct Manufacturer Deals",
+    badge: "Factory Direct · Ultra Low",
+    description: "Mobile-first Chinese marketplace with aggressive factory-direct pricing and group wholesale discounts.",
+    portalUrl: "https://mobile.yangkeduo.com/",
+    getSearchUrl: (k: string) =>
+      `https://mobile.yangkeduo.com/search_result.html?search_key=${encodeURIComponent(k)}`,
+    note: "Mobile interface in Chinese. Prices in CNY (¥).",
+  },
+  {
+    id: "goofish",
+    name: "Goofish (Xianyu)",
+    role: "Overstock & Liquidation",
+    badge: "Factory Surplus · Clearance",
+    description: "Alibaba's liquidation and surplus platform. Ideal for finding excess factory inventory and liquidation lots at deep discounts.",
+    portalUrl: "https://www.goofish.com/",
+    getSearchUrl: (k: string) =>
+      `https://www.goofish.com/search?q=${encodeURIComponent(k)}`,
+    note: "Single lot / surplus inventory. Prices in CNY (¥).",
+  },
+  {
+    id: "skybuybd",
+    name: "SkyBuyBD",
+    role: "Local BD Procurement Agent",
+    badge: "BDT Payment · Air/Sea Cargo to BD",
+    description: "Dhaka-based procurement and logistics platform allowing Bangladeshi sellers to buy from 1688/Taobao with local payment & customs clearance.",
+    portalUrl: "https://skybuybd.com/",
+    getSearchUrl: (k: string) =>
+      `https://skybuybd.com/search?keyword=${encodeURIComponent(k)}`,
+    note: "Direct BDT pricing (Bkash/Nagad/Bank). Doorstep delivery in Bangladesh.",
+  },
+];
+
 export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | "products" | "cart" | "settings" }) {
   const router = useRouter();
   const [profile, setProfile] = useState<Profile>(emptyProfile);
@@ -124,6 +199,17 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
   const atBottomRef = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
 
+  // States for Listing Importer (Option 2)
+  const [importMarketplace, setImportMarketplace] = useState("Alibaba");
+  const [importListingUrl, setImportListingUrl] = useState("");
+  const [importTitle, setImportTitle] = useState("");
+  const [importPrice, setImportPrice] = useState("");
+  const [importCurrency, setImportCurrency] = useState("USD");
+  const [importShipping, setImportShipping] = useState("");
+  const [importFeedback, setImportFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [isImporting, setIsImporting] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
   useEffect(() => {
     if (view === "onboarding") {
       fetchApi<OnboardingStep>("/api/v1/sourcing/onboarding")
@@ -141,7 +227,18 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
         });
       return;
     }
-    if (view !== "research" && view !== "products" && view !== "settings") return;
+
+    if (view === "products" || view === "cart") {
+      fetchApi<CartListing[]>("/api/v1/sourcing/cart")
+        .then((items) => setCart(items))
+        .catch(() => {});
+    }
+
+    if (view !== "research" && view !== "products" && view !== "settings") {
+      setLoaded(true);
+      return;
+    }
+
     fetchApi<Profile | null>("/api/v1/sourcing/profile")
       .then((saved) => {
         if (saved) {
@@ -155,6 +252,95 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
         setLoaded(true);
       });
   }, [view]);
+
+  async function refreshCart() {
+    try {
+      const items = await fetchApi<CartListing[]>("/api/v1/sourcing/cart");
+      setCart(items);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function removeFromCart(listingId: string) {
+    setDeletingId(listingId);
+    try {
+      await fetchApi(`/api/v1/sourcing/cart/${encodeURIComponent(listingId)}`, {
+        method: "DELETE",
+      });
+      setCart((prev) => prev.filter((item) => item.listing_id !== listingId && item.id !== listingId));
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Failed to remove listing.");
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  async function handleImportListing(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setImportFeedback(null);
+    const title = importTitle.trim();
+    if (!title) {
+      setImportFeedback({ type: "error", text: "Please provide a product title." });
+      return;
+    }
+    const rawPrice = parseFloat(importPrice);
+    if (isNaN(rawPrice) || rawPrice <= 0) {
+      setImportFeedback({ type: "error", text: "Please enter a valid positive unit price." });
+      return;
+    }
+
+    setIsImporting(true);
+    try {
+      const rate = EXCHANGE_RATES[importCurrency] ?? 1;
+      const bdtPrice = Math.round(rawPrice * rate);
+      const cleanUrl = importListingUrl.trim();
+      const listingId = cleanUrl || `${importMarketplace.toLowerCase().replace(/[^a-z0-9]/g, "")}-${Date.now()}`;
+
+      let finalShipping = importShipping.trim();
+      if (importCurrency !== "BDT") {
+        const origQuote = `Orig: ${importCurrency} ${rawPrice.toFixed(2)}`;
+        finalShipping = finalShipping ? `${finalShipping} (${origQuote})` : origQuote;
+      }
+
+      await fetchApi<CartListing>("/api/v1/sourcing/cart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          listing_id: listingId,
+          marketplace: importMarketplace,
+          title: title,
+          unit_price: bdtPrice,
+          currency: "BDT",
+          shipping_estimate: finalShipping || null,
+        }),
+      });
+
+      setImportFeedback({
+        type: "success",
+        text: `Added "${title}" from ${importMarketplace} (est. ৳${bdtPrice.toLocaleString("en-US")} BDT).`,
+      });
+      setImportTitle("");
+      setImportPrice("");
+      setImportListingUrl("");
+      setImportShipping("");
+      await refreshCart();
+    } catch (err) {
+      setImportFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Unable to save listing.",
+      });
+    } finally {
+      setIsImporting(false);
+    }
+  }
+
+  function launchAllMarketplaces() {
+    const k = keyword.trim() || profile.product_idea || "products";
+    TARGET_MARKETPLACES.forEach((m) => {
+      window.open(m.getSearchUrl(k), "_blank", "noopener,noreferrer");
+    });
+  }
 
   // The list is the only scroll container, so scrolling it never moves the page.
   function scrollToLatest(behavior: ScrollBehavior = "auto") {
@@ -795,23 +981,472 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
   }
 
   if (view === "products") {
+    const searchTarget = keyword.trim() || profile.product_idea || "products";
+    const prices = cart.map((c) => c.unit_price).filter((p): p is number => p !== null && p > 0);
+    const minPrice = prices.length > 0 ? Math.min(...prices) : null;
+    const maxPrice = prices.length > 0 ? Math.max(...prices) : null;
+    const spread = minPrice !== null && maxPrice !== null ? maxPrice - minPrice : null;
+
+    const parsedPrice = parseFloat(importPrice);
+    const estBdt = !isNaN(parsedPrice) && parsedPrice > 0
+      ? Math.round(parsedPrice * (EXCHANGE_RATES[importCurrency] ?? 1))
+      : null;
+
     return (
-      <section className="screen" aria-labelledby="products-title">
-        <div className="screen-heading"><div><p className="eyebrow">SOURCING WORKSPACE</p><h1 id="products-title">Product Search</h1></div></div>
-        <form className="research-form" onSubmit={trackProduct}>
-          <label htmlFor="product-keyword">Search keyword<input id="product-keyword" required value={keyword} onChange={(event) => setKeyword(event.target.value)} /></label>
-          <button className="primary-action" type="submit" disabled={busy}>{busy ? "Saving…" : "Track product"}</button>
-        </form>
-        <div className="state-card" role="status"><strong>Supplier search unavailable</strong><p>Connect an approved supplier provider before listings can be compared.</p></div>
-        {message && <p className="error-text" role="status">{message}</p>}
+      <section className="screen sourcing-hub" aria-labelledby="products-title">
+        <div className="screen-heading">
+          <div>
+            <p className="eyebrow">SOURCING WORKSPACE</p>
+            <h1 id="products-title">Product Search & Sourcing Hub</h1>
+          </div>
+          <div className="topbar-actions">
+            <button
+              className="secondary-action"
+              type="button"
+              onClick={() => router.push("/cart")}
+            >
+              View Cart ({cart.length}) →
+            </button>
+          </div>
+        </div>
+
+        <p className="hub-intro">
+          Search wholesale supplier marketplaces directly across China and Bangladesh, compare landed pricing in BDT, and shortlist candidates into your sourcing cart.
+        </p>
+
+        {/* Search Bar / Tracker */}
+        <search>
+          <form className="research-form" role="search" onSubmit={trackProduct}>
+            <label htmlFor="product-keyword">
+              Sourcing keyword
+              <input
+                id="product-keyword"
+                required
+                value={keyword}
+                placeholder="e.g. wireless earbuds, smart watch..."
+                onChange={(event) => setKeyword(event.target.value)}
+              />
+            </label>
+            <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+              <button className="primary-action" type="submit" disabled={busy}>
+                {busy ? "Saving…" : "Track keyword"}
+              </button>
+              {message && <span className="cg-success" role="status">{message}</span>}
+            </div>
+          </form>
+        </search>
+
+        {/* Section 1: Multi-Marketplace Search Hub (Option 1) */}
+        <section className="marketplace-section" aria-labelledby="target-marketplaces-title">
+          <div className="marketplace-section-head">
+            <div>
+              <h2 id="target-marketplaces-title">
+                1. Target Marketplaces {keyword.trim() && <span>· Searching &ldquo;{keyword.trim()}&rdquo;</span>}
+              </h2>
+              <p className="muted">Direct deep-linking into your 6 verified supplier and procurement portals.</p>
+            </div>
+            <button
+              className="primary-action"
+              type="button"
+              onClick={launchAllMarketplaces}
+              title="Open searches on all 6 platforms in separate tabs"
+            >
+              Open All 6 Portals ↗
+            </button>
+          </div>
+
+          <div className="marketplace-grid">
+            {TARGET_MARKETPLACES.map((m) => (
+              <article className="marketplace-card" key={m.id}>
+                <div className="marketplace-card-head">
+                  <div className="marketplace-title-row">
+                    <h3>{m.name}</h3>
+                    <span className="marketplace-badge">{m.role}</span>
+                  </div>
+                  <span className="chip" style={{ justifySelf: "start" }}>{m.badge}</span>
+                  <p className="marketplace-desc">{m.description}</p>
+                  <p className="marketplace-note">{m.note}</p>
+                </div>
+                <div className="marketplace-actions">
+                  <a
+                    className="primary-action"
+                    href={m.getSearchUrl(searchTarget)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Search on {m.name} ↗
+                  </a>
+                  <a
+                    className="secondary-action"
+                    href={m.portalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Portal ↗
+                  </a>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        {/* Section 2: Listing Importer to Cart (Option 2) */}
+        <section className="importer-section" aria-labelledby="importer-title">
+          <div>
+            <h2 id="importer-title">2. Import Supplier Listing to Cart</h2>
+            <p className="muted">Found a product? Paste the details here to convert prices to BDT and compare landed costs.</p>
+          </div>
+
+          {importFeedback && (
+            <div
+              className={importFeedback.type === "success" ? "cg-success" : "error-text"}
+              role="status"
+              aria-live="polite"
+            >
+              {importFeedback.text}
+            </div>
+          )}
+
+          <form onSubmit={handleImportListing}>
+            <fieldset className="importer-fieldset">
+              <legend>Listing Details</legend>
+              <div className="importer-grid">
+                <div className="importer-field">
+                  <label htmlFor="import-marketplace">Marketplace <span aria-hidden="true">*</span></label>
+                  <select
+                    id="import-marketplace"
+                    value={importMarketplace}
+                    onChange={(e) => setImportMarketplace(e.target.value)}
+                  >
+                    <option value="Alibaba">Alibaba</option>
+                    <option value="DHgate">DHgate</option>
+                    <option value="1688">1688 (Alibaba Domestic)</option>
+                    <option value="Pinduoduo">Pinduoduo (Mobile)</option>
+                    <option value="Goofish">Goofish (Xianyu)</option>
+                    <option value="SkyBuyBD">SkyBuyBD</option>
+                    <option value="Other">Other Supplier</option>
+                  </select>
+                </div>
+
+                <div className="importer-field">
+                  <label htmlFor="import-url">Listing URL or ID</label>
+                  <input
+                    id="import-url"
+                    type="text"
+                    value={importListingUrl}
+                    placeholder="https://... or item ID"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    onChange={(e) => setImportListingUrl(e.target.value)}
+                  />
+                </div>
+
+                <div className="importer-field importer-full">
+                  <label htmlFor="import-title">Product Title <span aria-hidden="true">*</span></label>
+                  <input
+                    id="import-title"
+                    type="text"
+                    required
+                    value={importTitle}
+                    placeholder="e.g. Wireless Noise-Cancelling Earbuds (White)"
+                    onChange={(e) => setImportTitle(e.target.value)}
+                  />
+                </div>
+
+                <div className="importer-field">
+                  <label htmlFor="import-price">Unit Price <span aria-hidden="true">*</span></label>
+                  <div className="currency-input-group">
+                    <input
+                      id="import-price"
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      placeholder="0.00"
+                      value={importPrice}
+                      onChange={(e) => setImportPrice(e.target.value)}
+                    />
+                    <select
+                      id="import-currency"
+                      value={importCurrency}
+                      onChange={(e) => setImportCurrency(e.target.value)}
+                      aria-label="Currency"
+                    >
+                      <option value="USD">USD ($)</option>
+                      <option value="CNY">CNY (¥)</option>
+                      <option value="BDT">BDT (৳)</option>
+                    </select>
+                  </div>
+                  {estBdt !== null && importCurrency !== "BDT" && (
+                    <span className="price-est-hint">
+                      ≈ ৳ {estBdt.toLocaleString("en-US")} BDT (at ~{EXCHANGE_RATES[importCurrency]} BDT/{importCurrency})
+                    </span>
+                  )}
+                </div>
+
+                <div className="importer-field">
+                  <label htmlFor="import-shipping">Estimated Shipping & Delivery</label>
+                  <input
+                    id="import-shipping"
+                    type="text"
+                    value={importShipping}
+                    placeholder="e.g. Air Cargo 7-10 days (৳850/kg) or Sea 30 days"
+                    onChange={(e) => setImportShipping(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div style={{ marginTop: "12px" }}>
+                <button className="primary-action" type="submit" disabled={isImporting}>
+                  {isImporting ? "Adding to Cart…" : "Add to Sourcing Cart"}
+                </button>
+              </div>
+            </fieldset>
+          </form>
+        </section>
+
+        {/* Section 3: Sourcing Comparison & Shortlist */}
+        <section className="comparison-section" aria-labelledby="shortlist-title">
+          <div className="comparison-section-head">
+            <div>
+              <h2 id="shortlist-title">3. Sourcing Comparison & Shortlist ({cart.length})</h2>
+              <p className="muted">Compare shortlisted supplier quotes side-by-side in Bangladeshi Taka.</p>
+            </div>
+            {cart.length > 0 && (
+              <button
+                className="secondary-action"
+                type="button"
+                onClick={() => router.push("/cart")}
+              >
+                Go to Full Cart →
+              </button>
+            )}
+          </div>
+
+          {cart.length === 0 ? (
+            <div className="state-card" role="status">
+              <strong>No shortlisted listings yet</strong>
+              <p>Search any of the 6 marketplaces above, find a supplier listing, and import it to compare prices and shipping.</p>
+            </div>
+          ) : (
+            <>
+              <div className="comparison-kpis">
+                <div className="comparison-kpi">
+                  <span className="muted">Shortlisted</span>
+                  <strong>{cart.length} listings</strong>
+                </div>
+                <div className="comparison-kpi">
+                  <span className="muted">Lowest Price</span>
+                  <strong className="unit-price-highlight">{formatBdt(minPrice)}</strong>
+                </div>
+                <div className="comparison-kpi">
+                  <span className="muted">Highest Price</span>
+                  <strong>{formatBdt(maxPrice)}</strong>
+                </div>
+                <div className="comparison-kpi">
+                  <span className="muted">Price Spread</span>
+                  <strong>{spread !== null ? formatBdt(spread) : "—"}</strong>
+                </div>
+              </div>
+
+              <div className="comparison-table-wrap">
+                <table className="comparison-table" aria-label="Shortlisted supplier listings">
+                  <thead>
+                    <tr>
+                      <th scope="col">Marketplace</th>
+                      <th scope="col">Product Title</th>
+                      <th scope="col">Unit Price (BDT)</th>
+                      <th scope="col">Shipping Estimate</th>
+                      <th scope="col">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {cart.map((listing) => (
+                      <tr key={listing.id}>
+                        <td>
+                          <span className="marketplace-badge">{listing.marketplace}</span>
+                        </td>
+                        <td>
+                          {listing.listing_id.startsWith("http") ? (
+                            <a
+                              className="listing-title listing-link"
+                              href={listing.listing_id}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={listing.title}
+                            >
+                              {listing.title} ↗
+                            </a>
+                          ) : (
+                            <span className="listing-title" title={listing.title}>
+                              {listing.title}
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          <span className="unit-price-highlight">
+                            {listing.unit_price === null ? "Price unavailable" : formatBdt(listing.unit_price)}
+                          </span>
+                        </td>
+                        <td>
+                          <span className="muted">{listing.shipping_estimate || "Standard"}</span>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="action-delete-btn"
+                            disabled={deletingId === listing.listing_id}
+                            onClick={() => removeFromCart(listing.listing_id)}
+                          >
+                            {deletingId === listing.listing_id ? "Removing…" : "Remove"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </section>
       </section>
     );
   }
 
   return (
-    <section className="screen" aria-labelledby="cart-title">
-      <div className="screen-heading"><div><p className="eyebrow">SOURCING WORKSPACE</p><h1 id="cart-title">Cart</h1></div></div>
-      {cart.length === 0 ? <div className="state-card" role="status"><strong>No saved listings</strong><p>Listings from approved supplier search will appear here.</p></div> : <div className="dashboard-grid">{cart.map((listing) => <article className="dashboard-stat" key={listing.id}><strong>{listing.title}</strong><span className="muted">{listing.marketplace}</span><span>{listing.unit_price === null ? "Price unavailable" : `${listing.currency} ${listing.unit_price}`}</span></article>)}</div>}
+    <section className="screen sourcing-hub" aria-labelledby="cart-title">
+      <div className="screen-heading">
+        <div>
+          <p className="eyebrow">SOURCING WORKSPACE</p>
+          <h1 id="cart-title">Sourcing Cart ({cart.length})</h1>
+        </div>
+        <button
+          className="primary-action"
+          type="button"
+          onClick={() => router.push("/research/products")}
+        >
+          + Search More Products
+        </button>
+      </div>
+
+      {cart.length === 0 ? (
+        <div className="state-card" role="status">
+          <strong>No saved listings in cart</strong>
+          <p>Your sourcing cart is empty. Use Product Search to explore the 6 target marketplaces and save shortlisted listings.</p>
+          <div style={{ marginTop: "16px" }}>
+            <button
+              className="primary-action"
+              type="button"
+              onClick={() => router.push("/research/products")}
+            >
+              Go to Product Search →
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="comparison-kpis">
+            <div className="comparison-kpi">
+              <span className="muted">Total Listings</span>
+              <strong>{cart.length} items</strong>
+            </div>
+            <div className="comparison-kpi">
+              <span className="muted">Lowest Price</span>
+              <strong className="unit-price-highlight">
+                {formatBdt(
+                  cart
+                    .map((c) => c.unit_price)
+                    .filter((p): p is number => p !== null && p > 0)
+                    .reduce((min, p) => (min === null || p < min ? p : min), null as number | null)
+                )}
+              </strong>
+            </div>
+            <div className="comparison-kpi">
+              <span className="muted">Average Price</span>
+              <strong>
+                {formatBdt(
+                  (() => {
+                    const valid = cart
+                      .map((c) => c.unit_price)
+                      .filter((p): p is number => p !== null && p > 0);
+                    return valid.length > 0 ? Math.round(valid.reduce((a, b) => a + b, 0) / valid.length) : null;
+                  })()
+                )}
+              </strong>
+            </div>
+            <div className="comparison-kpi">
+              <span className="muted">Highest Price</span>
+              <strong>
+                {formatBdt(
+                  cart
+                    .map((c) => c.unit_price)
+                    .filter((p): p is number => p !== null && p > 0)
+                    .reduce((max, p) => (max === null || p > max ? p : max), null as number | null)
+                )}
+              </strong>
+            </div>
+          </div>
+
+          <div className="comparison-table-wrap">
+            <table className="comparison-table" aria-label="Sourcing cart listings">
+              <thead>
+                <tr>
+                  <th scope="col">Marketplace</th>
+                  <th scope="col">Product Title</th>
+                  <th scope="col">Unit Landed Price (BDT)</th>
+                  <th scope="col">Shipping Estimate</th>
+                  <th scope="col">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {cart.map((listing) => (
+                  <tr key={listing.id}>
+                    <td>
+                      <span className="marketplace-badge">{listing.marketplace}</span>
+                    </td>
+                    <td>
+                      {listing.listing_id.startsWith("http") ? (
+                        <a
+                          className="listing-title listing-link"
+                          href={listing.listing_id}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={listing.title}
+                        >
+                          {listing.title} ↗
+                        </a>
+                      ) : (
+                        <span className="listing-title" title={listing.title}>
+                          {listing.title}
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      <span className="unit-price-highlight">
+                        {listing.unit_price === null ? "Price unavailable" : formatBdt(listing.unit_price)}
+                      </span>
+                    </td>
+                    <td>
+                      <span className="muted">{listing.shipping_estimate || "Standard"}</span>
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="action-delete-btn"
+                        disabled={deletingId === listing.listing_id}
+                        onClick={() => removeFromCart(listing.listing_id)}
+                      >
+                        {deletingId === listing.listing_id ? "Removing…" : "Remove"}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
       {message && <p className="error-text" role="alert">{message}</p>}
     </section>
   );
