@@ -36,6 +36,7 @@ from xenovarients.platform.genome import (
     repeat_buyer_threshold,
     repeat_buyers,
 )
+from xenovarients.platform.graph.copurchase import query_copurchases
 from xenovarients.platform.identity import IdentityAlreadyLinked, link
 from xenovarients.platform.order_import import IMPORT_ACTION
 
@@ -596,6 +597,66 @@ async def list_history_products(
         .order_by(Product.name, Product.id)
     )
     return [HistoryProductOut(id=product.id, name=product.name) for product in products]
+
+
+class CoPurchasePairOut(BaseModel):
+    source_id: str
+    source_label: str
+    target_id: str
+    target_label: str
+    order_count: int
+
+
+class CoPurchaseNodeOut(BaseModel):
+    id: str
+    label: str
+    degree_weight: int
+
+
+class CoPurchaseOut(BaseModel):
+    available: bool
+    source: str
+    freshness: str | None = None
+    reason: str | None = None
+    nodes: list[CoPurchaseNodeOut] = []
+    pairs: list[CoPurchasePairOut] = []
+
+
+@router.get("/customer-genome/co-purchases", response_model=CoPurchaseOut)
+async def get_co_purchases(
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_tenant_session),
+    since: datetime | None = Query(default=None),
+    until: datetime | None = Query(default=None),
+    min_count: int = Query(default=1, ge=1, le=100),
+    limit: int = Query(default=40, ge=1, le=200),
+) -> CoPurchaseOut:
+    """Product-variant pairs co-purchased in qualifying orders by repeat buyers."""
+    res = await query_copurchases(
+        session,
+        business_id=principal.business_id,
+        since=since,
+        until=until,
+        min_count=min_count,
+        limit=limit,
+    )
+    return CoPurchaseOut(
+        available=res.available,
+        source=res.source,
+        freshness=res.freshness,
+        reason=res.reason,
+        nodes=[CoPurchaseNodeOut(**node) for node in res.nodes],
+        pairs=[
+            CoPurchasePairOut(
+                source_id=p.source_id,
+                source_label=p.source_label,
+                target_id=p.target_id,
+                target_label=p.target_label,
+                order_count=p.order_count,
+            )
+            for p in res.pairs
+        ],
+    )
 
 
 @router.post("/customers/{customer_id}/link-identity", status_code=201)

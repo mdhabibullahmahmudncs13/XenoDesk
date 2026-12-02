@@ -17,6 +17,8 @@ from xenovarients.platform.mcp.faq_server import ENV_BUSINESS_ID, _business_id
 from xenovarients.platform.mcp.faq_server import server as faq_server
 from xenovarients.platform.mcp.shared import ToolError, not_found, result, unavailable
 
+pytestmark = pytest.mark.mcp
+
 EXTERNAL_ENV = (
     "MCP_OUTBOUND_GATEWAY_URL",
     "MCP_OUTBOUND_GATEWAY_TOKEN",

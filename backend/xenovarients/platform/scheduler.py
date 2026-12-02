@@ -25,6 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from xenovarients.core.config import get_settings
+from xenovarients.core.logging import request_id_var
 from xenovarients.models.platform import JobState, JobType, ScheduledJob
 
 logger = logging.getLogger(__name__)
@@ -58,12 +59,17 @@ async def schedule(
     if existing is not None:
         return existing
 
+    job_payload = dict(payload or {})
+    corr_id = request_id_var.get()
+    if corr_id and "correlation_id" not in job_payload:
+        job_payload["correlation_id"] = corr_id
+
     job = ScheduledJob(
         business_id=business_id,
         job_type=kind,
         run_at=run_at,
         state=JobState.pending.value,
-        payload=payload or {},
+        payload=job_payload,
         idempotency_key=idempotency_key,
     )
     try:

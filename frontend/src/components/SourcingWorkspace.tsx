@@ -3,6 +3,8 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { fetchApi } from "../lib/api";
+import { DemandChart } from "./DemandChart";
+import { SupplierQuoteUpload } from "./SupplierQuoteUpload";
 
 type Profile = {
   business_type?: string;
@@ -959,7 +961,7 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
                       </div>
                     </div>
                     {(snapshot.demand.series?.length ?? 0) > 1 && (
-                      <Sparkline series={snapshot.demand.series ?? []} keyword={snapshot.keyword} />
+                      <DemandChart series={snapshot.demand.series ?? []} keyword={snapshot.keyword} />
                     )}
                     <dl className="mi-facts">
                       <div><dt>Seasonality</dt><dd>{seasonalityLabel(snapshot.demand)}</dd></div>
@@ -1106,6 +1108,7 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
             </div>
           </div>
         )}
+        <SupplierQuoteUpload defaultKeyword={keyword.trim() || profile.product_idea || ""} />
       </section>
     );
   }
@@ -1626,35 +1629,5 @@ function PanelQuality({ quality }: { quality: Quality }) {
     <span className={`mi-score ${quality.label}`} title={quality.reasons?.join(" ") ?? `Data quality ${quality.score}/100`}>
       {quality.score}/100
     </span>
-  );
-}
-
-function Sparkline({ series, keyword }: { series: { month: string; index: number }[]; keyword: string }) {
-  const width = 320;
-  const height = 76;
-  const peak = Math.max(...series.map((point) => point.index), 1);
-  const step = series.length > 1 ? width / (series.length - 1) : width;
-  const points = series
-    .map((point, index) => {
-      const x = index * step;
-      const y = height - 4 - (point.index / peak) * (height - 10);
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(" ");
-  const first = series[0]?.month ?? "";
-  const last = series[series.length - 1]?.month ?? "";
-  return (
-    <figure className="mi-spark">
-      <svg
-        className="mi-sparkline"
-        viewBox={`0 0 ${width} ${height}`}
-        preserveAspectRatio="none"
-        role="img"
-        aria-label={`Monthly Google Trends interest for ${keyword}, ${first} to ${last}, where the peak month is 100`}
-      >
-        <polyline points={points} />
-      </svg>
-      <figcaption>{first} → {last} · peak month = 100</figcaption>
-    </figure>
   );
 }

@@ -28,6 +28,7 @@ class JobType(str, enum.Enum):
     retry_delivery = "retry_delivery"
     source_sync = "source_sync"
     process_inbound = "process_inbound"
+    graph_projection = "graph_projection"
 
 
 class JobState(str, enum.Enum):

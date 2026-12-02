@@ -1,13 +1,15 @@
 """Agent Workspace FAQ, chat, and tour endpoints."""
 
 import hashlib
+import re
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, Query
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from xenovarients.api.deps import Principal, get_principal, get_tenant_session, require_admin
 from xenovarients.api.errors import BadRequest, NotFound
 from xenovarients.core.config import get_settings
+from xenovarients.core.logging import request_id_var
 from xenovarients.models.workspace import (
     AiUsageEvent,
     AnswerType,
@@ -27,9 +30,19 @@ from xenovarients.models.workspace import (
     TourState,
     TourStep,
 )
+from xenovarients.platform.documents.repository import DocumentRepository
 from xenovarients.platform.llm.client import LlmUnavailable, OllamaClient
-from xenovarients.platform.llm.guard import build_prompt
-from xenovarients.platform.vector.store import PgVectorStore
+from xenovarients.platform.llm.guard import (
+    GroundedAnswer,
+    build_prompt,
+    sanitize_for_llm,
+    validate_grounded_answer,
+)
+from xenovarients.platform.mcp.client import call_workspace_tool
+from xenovarients.platform.metrics import record_ollama_outcome
+from xenovarients.platform.ratelimit import check_mcp_quota
+from xenovarients.platform.realtime import get_redis
+from xenovarients.platform.vector.store import get_vector_store
 from xenovarients.platform.workspace import (
     StubLLM,
     blocked_intent,
@@ -39,6 +52,17 @@ from xenovarients.platform.workspace import (
 )
 
 router = APIRouter(prefix="/api/v1/agent-workspace", tags=["agent-workspace"])
+
+_RESTOCK_PREVIEW_RE = re.compile(
+    r"(?:restock\s+preview|preview\s+(?:restock\s+)?batch)\s+([0-9a-fA-F-]{36})",
+    re.IGNORECASE,
+)
+
+
+class McpToolIn(BaseModel):
+    server: str = Field(min_length=1, max_length=64)
+    tool: str = Field(min_length=1, max_length=64)
+    arguments: dict[str, Any] = Field(default_factory=dict)
 
 
 class FaqIn(BaseModel):
@@ -69,6 +93,7 @@ class FaqOut(BaseModel):
 class ChatIn(BaseModel):
     content: str
     image_attached: bool = False
+    mcp_tool: McpToolIn | None = None
 
 
 class ChatOut(BaseModel):
@@ -221,10 +246,20 @@ async def create_chat_session(
     return {"id": chat.id}
 
 
+def _select_mcp_intent(body: ChatIn) -> tuple[str, str, dict[str, Any]] | None:
+    if body.mcp_tool is not None:
+        return body.mcp_tool.server, body.mcp_tool.tool, dict(body.mcp_tool.arguments)
+    match = _RESTOCK_PREVIEW_RE.search(body.content)
+    if match:
+        return "restock", "preview_batch", {"event_id": match.group(1)}
+    return None
+
+
 @router.post("/sessions/{session_id}/messages", response_model=ChatOut)
 async def send_chat_message(
     session_id: uuid.UUID,
     body: ChatIn,
+    authorization: str | None = Header(default=None),
     principal: Principal = Depends(get_principal),
     session: AsyncSession = Depends(get_tenant_session),
 ) -> ChatOut:
@@ -239,12 +274,18 @@ async def send_chat_message(
         raise NotFound("No such chat session.")
     if body.image_attached:
         raise BadRequest("Image analysis is not supported yet.")
+
+    settings = get_settings()
     started = time.monotonic()
     question = body.content
     faq = await match_faq(session, business_id=principal.business_id, question=question)
     route = AnswerType.faq.value if faq else AnswerType.ai.value
+    outcome = "faq_match" if faq else "ai_grounded"
+    model_name: str | None = None
     references: dict[str, Any] = {}
     tools: list[str] = []
+    mcp_intent = _select_mcp_intent(body) if settings.mcp_client_enabled else None
+
     if faq is not None:
         answer = faq.answer
         answer_type = AnswerType.faq.value
@@ -252,6 +293,8 @@ async def send_chat_message(
     elif blocked_intent(question):
         answer = "I can only answer questions and cannot make changes or send messages."
         answer_type = AnswerType.blocked.value
+        route = AnswerType.blocked.value
+        outcome = "blocked_intent"
         input_tokens = output_tokens = 0
     elif "how many active ads" in question.lower():
         result = await run_read_tool(
@@ -263,31 +306,120 @@ async def send_chat_message(
         tools = ["active_ads_count"]
         input_tokens = output_tokens = 0
         route = AnswerType.data.value
+        outcome = "deterministic_lookup"
+    elif mcp_intent is not None:
+        server_name, tool_name, tool_args = mcp_intent
+        route = AnswerType.mcp.value
+        answer_type = AnswerType.data.value
+        tools = [f"{server_name}.{tool_name}"]
+        input_tokens = output_tokens = 0
+
+        redis = get_redis()
+        try:
+            quota = await check_mcp_quota(
+                redis,
+                business_id=principal.business_id,
+                user_id=principal.user_id,
+            )
+        finally:
+            await redis.aclose()
+
+        if not quota.allowed:
+            answer = (
+                f"MCP tool quota reached. Please wait {quota.retry_after_seconds}s and retry."
+            )
+            outcome = "mcp_quota_exceeded"
+            references = {"mcp": {"server": server_name, "tool": tool_name, "ok": False}}
+        else:
+            mcp_res = await call_workspace_tool(
+                server=server_name,
+                tool=tool_name,
+                arguments=tool_args,
+                authorization=authorization,
+                business_id=principal.business_id,
+            )
+            if mcp_res.ok and mcp_res.data is not None:
+                outcome = "mcp_tool_success"
+                references = {
+                    "mcp": {
+                        "server": server_name,
+                        "tool": tool_name,
+                        "data": mcp_res.data,
+                    }
+                }
+                if tool_name == "preview_batch":
+                    data = mcp_res.data
+                    if data.get("found") is False:
+                        answer = f"No restock event found for {tool_args.get('event_id')}."
+                    elif data.get("previewable") is False:
+                        reason = data.get("detail") or data.get("reason")
+                        answer = f"Restock preview unavailable: {reason}."
+                    else:
+                        answer = (
+                            f"Restock preview for event {data.get('event_id')}: "
+                            f"{data.get('eligible_count', 0)} eligible, "
+                            f"{data.get('skipped_count', 0)} skipped, "
+                            f"{data.get('waiting_count', 0)} waiting (queued=0)."
+                        )
+                else:
+                    answer = f"Verified {server_name}.{tool_name} result retrieved."
+            else:
+                outcome = f"mcp_{mcp_res.outcome}"
+                answer = mcp_res.detail or "The requested MCP tool is unavailable."
+                references = {
+                    "mcp": {
+                        "server": server_name,
+                        "tool": tool_name,
+                        "ok": False,
+                        "error": mcp_res.error,
+                    }
+                }
     else:
+        clean_question = sanitize_for_llm(question)
         try:
             client = OllamaClient()
-            hits = await PgVectorStore().search(
+            store = get_vector_store()
+            hits = await store.search(
                 session,
                 business_id=principal.business_id,
-                embedding=await client.embed(question),
-                limit=get_settings().retrieval_top_k,
+                embedding=await client.embed(clean_question),
+                limit=settings.retrieval_top_k,
             )
-            hits = [hit for hit in hits if hit.score >= get_settings().retrieval_min_score]
-            answer = await client.chat(
-                build_prompt(
-                    "Answer only from verified data. If it is insufficient, say so.",
-                    question,
-                    [hit.content for hit in hits],
-                )
+            hits = [hit for hit in hits if hit.score >= settings.retrieval_min_score]
+            allowed_ids = {str(hit.chunk_id) for hit in hits}
+            prompt = build_prompt(
+                (
+                    "Answer only from the retrieved data. Respond as JSON with keys "
+                    "`answer` (string), `abstained` (boolean), and `evidence_ids` "
+                    "(list of cited retrieved-data id strings). If evidence is missing or "
+                    "insufficient, set `abstained` to true and `evidence_ids` to []."
+                ),
+                clean_question,
+                [(str(hit.chunk_id), hit.content) for hit in hits],
             )
-            references = {"chunks": [str(hit.chunk_id) for hit in hits]}
-            input_tokens = output_tokens = 0
+            chat_result = await client.chat_with_usage(
+                prompt, format_schema=GroundedAnswer.model_json_schema()
+            )
+            validated = validate_grounded_answer(
+                chat_result.content, allowed_evidence_ids=allowed_ids
+            )
+            answer = validated.answer
+            outcome = validated.outcome
+            references = {"chunks": validated.evidence_ids}
+            input_tokens = chat_result.input_tokens
+            output_tokens = chat_result.output_tokens
+            model_name = chat_result.model or settings.llm_chat_model
+            record_ollama_outcome(outcome=outcome)
         except LlmUnavailable:
             answer, input_tokens, output_tokens = await StubLLM().answer(
-                f"<untrusted-user-question>{question}</untrusted-user-question>"
+                f"<untrusted-user-question>{clean_question}</untrusted-user-question>"
             )
+            outcome = "provider_fallback"
+            record_ollama_outcome(outcome=outcome)
         answer_type = AnswerType.ai.value
     now = datetime.now(UTC)
+    latency_ms = int((time.monotonic() - started) * 1000)
+    references = jsonable_encoder(references)
     session.add_all(
         [
             ChatMessage(
@@ -313,7 +445,9 @@ async def send_chat_message(
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 estimated_cost=Decimal("0"),
-                latency_ms=int((time.monotonic() - started) * 1000),
+                latency_ms=latency_ms,
+                model=model_name,
+                outcome=outcome,
                 tools_invoked=tools,
                 prompt_hash=hashlib.sha256(question.encode()).hexdigest(),
                 created_at=now,
@@ -322,13 +456,42 @@ async def send_chat_message(
     )
     chat.last_message_at = now
     await session.commit()
+    await DocumentRepository().append_trace(
+        business_id=principal.business_id,
+        payload={
+            "request_id": request_id_var.get(),
+            "route": route,
+            "outcome": outcome,
+            "latency_ms": latency_ms,
+            "tools_invoked": tools,
+        },
+    )
     return ChatOut(
         answer=answer,
         answer_type=answer_type,
         references=references,
         data_as_of=now,
-        usage={"route": route, "input_tokens": input_tokens, "output_tokens": output_tokens},
+        usage={
+            "route": route,
+            "outcome": outcome,
+            "latency_ms": latency_ms,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "tools_invoked": tools,
+        },
     )
+
+
+@router.get("/traces")
+async def list_workspace_traces(
+    limit: int = Query(default=50, ge=1, le=200),
+    principal: Principal = Depends(require_admin),
+) -> dict[str, Any]:
+    """Return recent PII-free Agent Workspace execution traces for this business."""
+    items, available = await DocumentRepository().list_traces(
+        business_id=principal.business_id, limit=limit
+    )
+    return {"available": available, "items": items}
 
 
 @router.post("/tours/steps", response_model=TourStepOut)

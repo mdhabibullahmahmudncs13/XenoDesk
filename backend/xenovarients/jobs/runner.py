@@ -20,6 +20,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from xenovarients.core.logging import request_id_var
 from xenovarients.db.session import SessionLocal
 from xenovarients.db.tenant import (
     bind_tenant,
@@ -28,6 +29,7 @@ from xenovarients.db.tenant import (
     reset_tenant,
 )
 from xenovarients.models.platform import JobState, ScheduledJob
+from xenovarients.platform.metrics import record_job_outcome
 from xenovarients.platform.scheduler import claim_due, complete, fail
 
 logger = logging.getLogger(__name__)
@@ -66,19 +68,49 @@ async def run_job(session: AsyncSession, *, job: ScheduledJob) -> ScheduledJob:
         job.state = JobState.failed.value
         job.last_error = f"No handler registered for job type '{job.job_type}'."
         await session.commit()
+        record_job_outcome(job_type=job.job_type, outcome="missing_handler")
         return job
 
+    payload = dict(job.payload or {})
+    corr_id = payload.get("correlation_id")
+    token = request_id_var.set(str(corr_id)) if isinstance(corr_id, str) and corr_id else None
     try:
         async with session.begin_nested():
-            await handler(session, job.payload or {})
+            await handler(session, payload)
     except Exception as exc:  # noqa: BLE001 — a handler failure must not kill the worker
-        logger.exception("Job %s (%s) failed", job.id, job.job_type)
+        logger.exception(
+            "Job %s (%s) failed",
+            job.id,
+            job.job_type,
+            extra={
+                "business_id": str(job.business_id),
+                "job_type": job.job_type,
+                "job_id": str(job.id),
+                "outcome": "failed",
+            },
+        )
         job = await fail(session, job=job, error=str(exc))
         await session.commit()
+        record_job_outcome(job_type=job.job_type, outcome="failed")
         return job
+    finally:
+        if token is not None:
+            request_id_var.reset(token)
 
     await complete(session, job=job)
     await session.commit()
+    record_job_outcome(job_type=job.job_type, outcome="done")
+    logger.info(
+        "Job %s (%s) completed",
+        job.id,
+        job.job_type,
+        extra={
+            "business_id": str(job.business_id),
+            "job_type": job.job_type,
+            "job_id": str(job.id),
+            "outcome": "done",
+        },
+    )
     return job
 
 

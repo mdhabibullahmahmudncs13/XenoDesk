@@ -1,6 +1,7 @@
-"""Small Ollama client with bounded concurrency and explicit failures."""
+"""Small Ollama client with bounded concurrency, usage capture, and explicit failures."""
 
 import asyncio
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -12,11 +13,21 @@ class LlmUnavailable(RuntimeError):
     """Raised when Ollama cannot satisfy a request."""
 
 
+@dataclass(frozen=True)
+class ChatResult:
+    """Text response plus provider-reported token counts when Ollama supplies them."""
+
+    content: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    model: str = ""
+
+
 class OllamaClient:
-    def __init__(self) -> None:
+    def __init__(self, *, chat_model: str | None = None) -> None:
         settings = get_settings()
         self._base_url = settings.ollama_base_url.rstrip("/")
-        self._chat_model = settings.llm_chat_model
+        self._chat_model = chat_model or settings.llm_chat_model
         self._embedding_model = settings.embedding_model
         self._semaphore = asyncio.Semaphore(settings.llm_max_concurrency)
 
@@ -30,14 +41,27 @@ class OllamaClient:
             )
         return embedding
 
-    async def chat(self, messages: list[dict[str, str]]) -> str:
+    async def chat_with_usage(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        format_schema: dict[str, Any] | str | None = None,
+        model: str | None = None,
+    ) -> ChatResult:
+        """Send a chat request to Ollama and return content + reported token counts."""
+        chosen_model = model or self._chat_model
+        body: dict[str, Any] = {
+            "model": chosen_model,
+            "messages": messages,
+            "stream": False,
+        }
+        if format_schema is not None:
+            body["format"] = format_schema
+
         async with self._semaphore:
             try:
                 async with httpx.AsyncClient(timeout=60) as client:
-                    response = await client.post(
-                        f"{self._base_url}/api/chat",
-                        json={"model": self._chat_model, "messages": messages, "stream": False},
-                    )
+                    response = await client.post(f"{self._base_url}/api/chat", json=body)
                 response.raise_for_status()
             except (httpx.HTTPError, ValueError) as exc:
                 raise LlmUnavailable("Ollama chat is unavailable.") from exc
@@ -45,7 +69,22 @@ class OllamaClient:
             content = payload.get("message", {}).get("content")
             if not isinstance(content, str):
                 raise LlmUnavailable("Ollama returned an invalid chat response.")
-            return content
+            return ChatResult(
+                content=content,
+                input_tokens=max(0, int(payload.get("prompt_eval_count") or 0)),
+                output_tokens=max(0, int(payload.get("eval_count") or 0)),
+                model=str(payload.get("model") or chosen_model),
+            )
+
+    async def chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        format_schema: dict[str, Any] | str | None = None,
+        model: str | None = None,
+    ) -> str:
+        result = await self.chat_with_usage(messages, format_schema=format_schema, model=model)
+        return result.content
 
     async def _post_embedding(self, text: str) -> list[float]:
         try:

@@ -1,0 +1,13 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: xenodesk-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8001"]
+
+  - job_name: xenodesk-worker
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["worker:9101"]

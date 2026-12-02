@@ -92,3 +92,51 @@ class SourcingCartListing(Base, TenantScopedMixin, TimestampMixin):
     unit_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     currency: Mapped[str] = mapped_column(String(8), nullable=False, default="BDT")
     shipping_estimate: Mapped[str | None] = mapped_column(String(512))
+
+
+class SupplierQuoteDraft(Base, TenantScopedMixin, TimestampMixin):
+    """Short-lived OCR + AI extraction preview scoped to business and uploader."""
+
+    __tablename__ = "supplier_quote_drafts"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    business_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("businesses.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    uploader_user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    keyword: Mapped[str | None] = mapped_column(String(255))
+    image_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    image_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    ocr_lines: Mapped[list[dict[str, Any]]] = mapped_column(JSON(), nullable=False, default=list)
+    extracted_items: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON(), nullable=False, default=list
+    )
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="staged")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    confirmed_quote_id: Mapped[uuid.UUID | None] = mapped_column()
+
+
+class SupplierQuote(Base, TenantScopedMixin, TimestampMixin):
+    """Confirmed supplier quote evidence, separate from automated Daraz/Trends snapshots."""
+
+    __tablename__ = "supplier_quotes"
+    __table_args__ = (
+        UniqueConstraint("business_id", "draft_id", name="uq_supplier_quotes_business_draft"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    business_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("businesses.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    confirmed_by_user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    draft_id: Mapped[uuid.UUID | None] = mapped_column()
+    keyword: Mapped[str | None] = mapped_column(String(255), index=True)
+    supplier_name: Mapped[str | None] = mapped_column(String(255))
+    source_reference: Mapped[str | None] = mapped_column(String(255))
+    items: Mapped[list[dict[str, Any]]] = mapped_column(JSON(), nullable=False, default=list)
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

@@ -1,0 +1,5 @@
+FROM qwen2.5:7b
+ADAPTER ./adapter.gguf
+PARAMETER temperature 0.1
+PARAMETER top_p 0.9
+SYSTEM """You summarize verified XenoDesk Market Intelligence snapshots in English and Bangla. Never invent prices, counts, or demand figures. State freshness and missing panels explicitly."""

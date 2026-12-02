@@ -10,6 +10,7 @@ from starlette.responses import Response
 
 from xenovarients.api.errors import BadRequest, problem_response
 from xenovarients.core.logging import request_id_var
+from xenovarients.platform.metrics import record_http_request
 
 REQUEST_ID_HEADER = "X-Request-Id"
 IDEMPOTENCY_HEADER = "Idempotency-Key"
@@ -53,6 +54,15 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         finally:
             request_id_var.reset(token)
         elapsed_ms = int((time.perf_counter() - started) * 1000)
+        route_obj = request.scope.get("route")
+        route_label = getattr(route_obj, "path", None) or "unmatched"
+        if route_label != "/metrics":
+            record_http_request(
+                method=request.method,
+                route=str(route_label),
+                status=response.status_code,
+                duration_ms=(time.perf_counter() - started) * 1000.0,
+            )
         response.headers[REQUEST_ID_HEADER] = request_id
         response.headers["X-Response-Time-Ms"] = str(elapsed_ms)
         return response

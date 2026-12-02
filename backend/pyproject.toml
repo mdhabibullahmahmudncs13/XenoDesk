@@ -80,6 +80,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 markers = [
     "integration: requires a live Postgres (tenant isolation, RLS, migrations)",
+    "mcp: requires the optional [mcp] SDK extra",
 ]
 filterwarnings = ["error::DeprecationWarning:xenovarients.*"]
 

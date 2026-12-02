@@ -27,6 +27,7 @@ from xenovarients.models.restock import BatchState, RestockBatch, RestockEvent
 from xenovarients.platform import channels
 from xenovarients.platform.channels import build_adapters
 from xenovarients.platform.eligibility import load_rules
+from xenovarients.platform.graph.copurchase import project_business_to_neo4j
 from xenovarients.platform.inbound_processing import process_pending_events
 from xenovarients.platform.outbound import dispatch_batch
 from xenovarients.platform.restock import current_stock, refresh_inventory
@@ -251,3 +252,12 @@ async def process_inbound(session: AsyncSession, payload: dict[str, Any]) -> Non
 # ``inventory_poll`` is the polling loop for restock detection; ``restock_batch_dispatch``
 # drains the outbound rows a confirmed batch queued, channel by channel.
 register(JobType.inventory_poll.value)(restock_detection)
+
+
+@register(JobType.graph_projection.value)
+async def graph_projection(session: AsyncSession, payload: dict[str, Any]) -> None:
+    """Project committed Customer -> Order -> ProductVariant rows to Neo4j."""
+    business_id = payload.get("business_id")
+    if business_id is None:
+        raise ValueError("graph_projection needs a business_id in its payload.")
+    await project_business_to_neo4j(session, business_id=UUID(str(business_id)))

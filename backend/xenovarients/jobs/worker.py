@@ -29,11 +29,12 @@ import uuid
 from sqlalchemy import select
 
 from xenovarients.core.config import get_settings
-from xenovarients.core.logging import configure_logging
+from xenovarients.core.logging import configure_logging, service_name_var
 from xenovarients.db.session import SessionLocal, dispose_engine
 from xenovarients.jobs import handlers  # noqa: F401 — importing registers the handlers
 from xenovarients.jobs.runner import poll_once
 from xenovarients.models.tenancy import Business
+from xenovarients.platform.metrics import render_prometheus
 
 logger = logging.getLogger(__name__)
 
@@ -106,15 +107,44 @@ async def run_forever(
     logger.info("Worker stopped")
 
 
+async def _handle_metrics_connection(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+) -> None:
+    try:
+        await asyncio.wait_for(reader.read(1024), timeout=2.0)
+        body = render_prometheus().encode("utf-8")
+        headers = (
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: text/plain; version=0.0.4; charset=utf-8\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("ascii")
+        writer.write(headers + body)
+        await writer.drain()
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        writer.close()
+
+
 async def _run() -> None:
+    port = get_settings().worker_metrics_port
+    server: asyncio.AbstractServer | None = None
+    if port > 0:
+        with contextlib.suppress(OSError):
+            server = await asyncio.start_server(_handle_metrics_connection, "0.0.0.0", port)
     try:
         await run_forever()
     finally:
+        if server is not None:
+            server.close()
+            await server.wait_closed()
         await dispose_engine()
 
 
 def main() -> None:
     """Entry point for ``python -m xenovarients.jobs.worker`` and the console script."""
+    service_name_var.set("worker")
     configure_logging(get_settings().log_level)
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(_run())

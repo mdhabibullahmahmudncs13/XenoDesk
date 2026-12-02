@@ -33,9 +33,25 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: backend/pyproject.toml
-      - run: pip install -e ".[dev,mcp]"
+      - run: pip install -e ".[dev]"
       - run: ruff check xenovarients tests
-      - run: pytest tests/unit -q -m "not integration"
+      - run: pytest tests/unit -q -m "not integration and not mcp"
+
+  backend-mcp:
+    name: Backend — MCP unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - run: pip install -e ".[dev,mcp]"
+      - run: pytest tests/unit -m mcp -q
 
   integration:
     name: Backend — integration tests (Postgres + Redis)

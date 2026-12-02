@@ -38,6 +38,7 @@ class AuditAction:
     faq_created = "faq.created"
     faq_updated = "faq.updated"
     review_sent = "review.sent"
+    supplier_quote_confirmed = "sourcing.quote_confirmed"
 
 
 async def record(

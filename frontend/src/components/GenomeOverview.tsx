@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { CoPurchaseGraph } from "./CoPurchaseGraph";
 
 const features = [
   {
@@ -42,6 +43,7 @@ export function GenomeOverview() {
           </Link>
         ))}
       </div>
+      <CoPurchaseGraph />
     </section>
   );
 }

@@ -32,6 +32,7 @@ class ChatRole(str, enum.Enum):
 class AnswerType(str, enum.Enum):
     faq = "faq"
     data = "data"
+    mcp = "mcp"
     ai = "ai"
     blocked = "blocked"
 
@@ -39,6 +40,7 @@ class AnswerType(str, enum.Enum):
 class AiRoute(str, enum.Enum):
     faq = "faq"
     data = "data"
+    mcp = "mcp"
     ai = "ai"
     blocked = "blocked"
 
@@ -168,6 +170,7 @@ class AiUsageEvent(Base, TenantScopedMixin, TimestampMixin):
     )
     latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     model: Mapped[str | None] = mapped_column(String(64))
+    outcome: Mapped[str | None] = mapped_column(String(32))
     tools_invoked: Mapped[list[str]] = mapped_column(JSON(), default=list, server_default="[]")
     prompt_hash: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

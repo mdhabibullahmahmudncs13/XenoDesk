@@ -83,6 +83,17 @@ services:
     volumes:
       - qdrantdata:/qdrant/storage
 
+  neo4j:
+    image: neo4j:5-community
+    profiles: ["neo4j"]
+    environment:
+      NEO4J_AUTH: neo4j/xenovarients
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    volumes:
+      - neo4jdata:/data
+
   api:
     profiles: ["app"]
     build: *app-build
@@ -142,3 +153,4 @@ volumes:
   mongodata:
   ollamadata:
   qdrantdata:
+  neo4jdata:

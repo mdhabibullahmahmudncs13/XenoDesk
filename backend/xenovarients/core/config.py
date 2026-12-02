@@ -36,15 +36,41 @@ class Settings(BaseSettings):
     # --- Documents, vectors and local AI ---
     mongo_uri: str = "mongodb://localhost:57017"
     mongo_db_name: str = "xenovarients"
+    mongo_trace_ttl_seconds: int = 30 * 24 * 3600
     vector_backend: str = "pgvector"
     qdrant_url: str = "http://localhost:6333"
+    qdrant_collection_name: str = "xenodesk_chunks"
+    neo4j_uri: str | None = None
+    neo4j_user: str = "neo4j"
+    neo4j_password: str | None = None
     ollama_base_url: str = "http://localhost:11434"
     llm_chat_model: str = "qwen2.5:7b"
+    market_intelligence_chat_model: str | None = None
     embedding_model: str = "bge-m3"
     embedding_dim: int = 1024
     retrieval_top_k: int = 8
     retrieval_min_score: float = 0.35
     llm_max_concurrency: int = 2
+
+    # --- Workspace MCP Host (opt-in; disabled by default) ---
+    mcp_client_enabled: bool = False
+    mcp_base_url: str = "http://127.0.0.1:8001/mcp"
+    mcp_call_timeout_seconds: float = 5.0
+    mcp_rate_limit_per_minute: int = 30
+    mcp_rate_limit_fail_closed: bool = False
+
+    # --- OpenTelemetry & Metrics (opt-in) ---
+    otel_enabled: bool = False
+    otel_service_name: str = "xenodesk-api"
+    otel_exporter_otlp_endpoint: str | None = None
+    worker_metrics_port: int = 9101
+
+    # --- Supplier Quote Uploads & Staging ---
+    quote_storage_dir: str = "/tmp/xenodesk-quotes"
+    quote_max_bytes: int = 5 * 1024 * 1024
+    quote_max_pixels: int = 25_000_000
+    quote_ocr_timeout_seconds: float = 15.0
+    quote_retention_hours: int = 24
 
     # --- Auth ---
     # No default: a missing secret must fail loudly, not silently fall back to a known value.

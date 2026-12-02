@@ -1,0 +1,20 @@
+filebeat.inputs:
+  - type: container
+    paths:
+      - /var/lib/docker/containers/*/*.log
+    json.keys_under_root: true
+    json.add_error_key: true
+
+processors:
+  - drop_fields:
+      fields: ["prompt", "raw_prompt", "authorization", "token", "password"]
+      ignore_missing: true
+
+output.elasticsearch:
+  hosts: ["http://elasticsearch:9200"]
+  index: "xenodesk-logs-%{+yyyy.MM.dd}"
+
+setup.ilm.enabled: true
+setup.ilm.policy_name: "xenodesk-logs-30d"
+setup.kibana:
+  host: "http://kibana:5601"

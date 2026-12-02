@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 # The Redis key for one business's channel window.
 KEY_TEMPLATE = "xenovarients:ratelimit:{business_id}:{channel}:{window}"
+MCP_KEY_TEMPLATE = "xenovarients:mcp_ratelimit:{business_id}:{user_id}:{window}"
 
 # The window length in seconds.
 WINDOW_SECONDS = 60
@@ -107,3 +108,64 @@ def _seconds_until_next_window() -> int:
 
     remaining = WINDOW_SECONDS - (int(time.time()) % WINDOW_SECONDS)
     return max(1, remaining)
+
+
+@dataclass(frozen=True)
+class McpQuotaDecision:
+    """Result of an MCP per-caller per-business quota check."""
+
+    allowed: bool
+    remaining: int
+    retry_after_seconds: int
+    outcome: str
+
+
+async def check_mcp_quota(
+    redis: object,
+    *,
+    business_id: uuid.UUID | str,
+    user_id: uuid.UUID | str,
+    limit: int | None = None,
+    fail_closed: bool | None = None,
+) -> McpQuotaDecision:
+    """Enforce a per-business, per-caller fixed-window quota for Workspace MCP calls."""
+    settings = get_settings()
+    ceiling = limit if limit is not None else max(1, settings.mcp_rate_limit_per_minute)
+    closed = fail_closed if fail_closed is not None else settings.mcp_rate_limit_fail_closed
+    window = _current_window()
+    key = MCP_KEY_TEMPLATE.format(business_id=business_id, user_id=user_id, window=window)
+
+    try:
+        count = await redis.incr(key)  # type: ignore[attr-defined]
+        if count == 1:
+            await redis.expire(key, WINDOW_SECONDS)  # type: ignore[attr-defined]
+    except Exception as exc:  # noqa: BLE001 — explicit Redis outage policy
+        logger.warning("MCP quota check failed (fail_closed=%s): %s", closed, exc)
+        if closed:
+            return McpQuotaDecision(
+                allowed=False,
+                remaining=0,
+                retry_after_seconds=_seconds_until_next_window(),
+                outcome="redis_unavailable_blocked",
+            )
+        return McpQuotaDecision(
+            allowed=True,
+            remaining=ceiling,
+            retry_after_seconds=0,
+            outcome="redis_unavailable_allowed",
+        )
+
+    if int(count) <= ceiling:
+        return McpQuotaDecision(
+            allowed=True,
+            remaining=ceiling - int(count),
+            retry_after_seconds=0,
+            outcome="allowed",
+        )
+
+    return McpQuotaDecision(
+        allowed=False,
+        remaining=0,
+        retry_after_seconds=_seconds_until_next_window(),
+        outcome="rate_limited",
+    )

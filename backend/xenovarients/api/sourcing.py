@@ -1,9 +1,9 @@
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,10 +13,17 @@ from xenovarients.models.sourcing import (
     MarketSnapshot,
     SourcingCartListing,
     SourcingProfile,
+    SupplierQuote,
     TrackedProduct,
 )
 from xenovarients.platform.market import run_research
+from xenovarients.platform.market.brief import generate_market_brief
 from xenovarients.platform.market.listing_resolver import resolve_listing
+from xenovarients.platform.market.quote_extraction import (
+    DraftQuoteItem,
+    confirm_supplier_quote,
+    preview_supplier_quote,
+)
 from xenovarients.platform.onboarding import (
     MAX_LENGTHS,
     STEPS,
@@ -103,6 +110,11 @@ class ResearchIn(BaseModel):
     keyword: str | None = Field(default=None, max_length=255)
 
 
+class ResearchBriefIn(BaseModel):
+    keyword: str | None = Field(default=None, max_length=255)
+    snapshot_id: uuid.UUID | None = None
+
+
 class OnboardingAnswerIn(BaseModel):
     answer: str = Field(min_length=1, max_length=1000)
 
@@ -147,8 +159,11 @@ async def _get_profile(
     principal: Principal,
     session: AsyncSession,
 ) -> SourcingProfile | None:
-    return await session.scalar(
-        select(SourcingProfile).where(SourcingProfile.business_id == principal.business_id)
+    return cast(
+        "SourcingProfile | None",
+        await session.scalar(
+            select(SourcingProfile).where(SourcingProfile.business_id == principal.business_id)
+        ),
     )
 
 
@@ -301,14 +316,45 @@ async def run_market_research(
     return _snapshot_payload(snapshot, cached=False)
 
 
+@router.post("/research/brief")
+async def summarize_market_research(
+    body: ResearchBriefIn,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_tenant_session),
+) -> dict[str, Any]:
+    """Generate an optional bilingual market brief from an existing tenant snapshot."""
+    snapshot: MarketSnapshot | None = None
+    if body.snapshot_id is not None:
+        snapshot = await session.scalar(
+            select(MarketSnapshot).where(
+                MarketSnapshot.business_id == principal.business_id,
+                MarketSnapshot.id == body.snapshot_id,
+            )
+        )
+    else:
+        profile = await _get_profile(principal, session)
+        chosen = (body.keyword or (profile.product_idea if profile else None) or "").strip()
+        if chosen:
+            snapshot = await session.scalar(
+                select(MarketSnapshot)
+                .where(
+                    MarketSnapshot.business_id == principal.business_id,
+                    MarketSnapshot.keyword == chosen.lower(),
+                )
+                .order_by(MarketSnapshot.captured_at.desc())
+                .limit(1)
+            )
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="No market snapshot found for brief.")
+    return await generate_market_brief(_snapshot_payload(snapshot, cached=True))
+
+
 @router.get("/profile", response_model=ProfileOut | None)
 async def get_profile(
     principal: Principal = Depends(get_principal),
     session: AsyncSession = Depends(get_tenant_session),
 ) -> SourcingProfile | None:
-    return await session.scalar(
-        select(SourcingProfile).where(SourcingProfile.business_id == principal.business_id)
-    )
+    return await _get_profile(principal, session)
 
 
 @router.put("/profile", response_model=ProfileOut)
@@ -394,6 +440,85 @@ async def resolve_cart_listing(
         source=resolved.source,
         note=resolved.note,
     )
+
+
+class QuoteConfirmIn(BaseModel):
+    supplier_name: str | None = Field(default=None, max_length=255)
+    keyword: str | None = Field(default=None, max_length=255)
+    source_reference: str | None = Field(default=None, max_length=255)
+    items: list[DraftQuoteItem] = Field(min_length=1, max_length=50)
+
+
+class SupplierQuoteOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    keyword: str | None
+    supplier_name: str | None
+    source_reference: str | None
+    items: list[dict[str, Any]]
+    confirmed_at: datetime
+
+
+@router.get("/quotes", response_model=list[SupplierQuoteOut])
+async def list_supplier_quotes(
+    keyword: str | None = None,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_tenant_session),
+) -> list[SupplierQuote]:
+    """List confirmed supplier quotes separately from Daraz/Trends snapshots."""
+    stmt = select(SupplierQuote).where(SupplierQuote.business_id == principal.business_id)
+    if keyword and keyword.strip():
+        stmt = stmt.where(SupplierQuote.keyword == keyword.strip().lower())
+    stmt = stmt.order_by(SupplierQuote.confirmed_at.desc()).limit(100)
+    rows = await session.execute(stmt)
+    return list(rows.scalars())
+
+
+@router.post("/quotes/preview")
+async def preview_quote_upload(
+    file: UploadFile = File(...),
+    keyword: str | None = Form(default=None),
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_tenant_session),
+) -> dict[str, Any]:
+    """Validate PNG/JPEG screenshot, run bounded OCR, and extract draft supplier quote items."""
+    raw = await file.read()
+    try:
+        return await preview_supplier_quote(
+            session,
+            business_id=principal.business_id,
+            uploader_user_id=principal.user_id,
+            image_bytes=raw,
+            keyword=keyword,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/quotes/{draft_id}/confirm", response_model=SupplierQuoteOut)
+async def confirm_quote_upload(
+    draft_id: uuid.UUID,
+    body: QuoteConfirmIn,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_tenant_session),
+) -> SupplierQuote:
+    """Revalidate and persist confirmed supplier quote evidence idempotently."""
+    try:
+        return await confirm_supplier_quote(
+            session,
+            business_id=principal.business_id,
+            actor_user_id=principal.user_id,
+            draft_id=draft_id,
+            supplier_name=body.supplier_name,
+            keyword=body.keyword,
+            source_reference=body.source_reference,
+            items=body.items,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/cart", response_model=list[CartListingOut])

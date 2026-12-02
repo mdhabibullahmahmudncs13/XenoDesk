@@ -10,6 +10,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Tesseract OCR (English + Bangla) for supplier quote screenshot extraction.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-ben \
+    && rm -rf /var/lib/apt/lists/*
+
 # The read-only MCP servers are installed too: they mount inside the API process.
 # Drop the extra (".[mcp]") if you do not want them.
 COPY backend/pyproject.toml ./

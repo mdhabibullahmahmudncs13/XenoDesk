@@ -1,5 +1,8 @@
 """FastAPI application factory."""
 
+from contextlib import asynccontextmanager
+from typing import Any
+
 import httpx
 from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,6 +28,13 @@ from xenovarients.api.idempotency import IdempotencyMiddleware
 from xenovarients.api.middleware import RequestContextMiddleware
 from xenovarients.core.config import get_settings
 from xenovarients.core.logging import configure_logging
+from xenovarients.platform.documents.repository import (
+    close_mongo_client,
+    failed_trace_write_count,
+    init_mongo_client,
+)
+from xenovarients.platform.metrics import render_prometheus
+from xenovarients.platform.observability import configure_otel
 
 
 def create_app() -> FastAPI:
@@ -34,7 +44,7 @@ def create_app() -> FastAPI:
     # The MCP servers are an optional extra (``pip install -e ".[mcp]"``). Without it the
     # product is unchanged: same routes, same health checks, no import of the SDK.
     mcp_app = None
-    lifespan = None
+    inner_mcp_lifespan = None
     try:
         import mcp.server.mcpserver  # noqa: F401 - presence check for the optional extra
     except ImportError:  # pragma: no cover - depends on the installed extras
@@ -43,10 +53,22 @@ def create_app() -> FastAPI:
         from xenovarients.platform.mcp.app import create_mcp_app, mcp_lifespan
 
         mcp_app = create_mcp_app()
-        lifespan = mcp_lifespan(mcp_app)
+        inner_mcp_lifespan = mcp_lifespan(mcp_app)
+
+    @asynccontextmanager
+    async def app_lifespan(fastapi_app: FastAPI) -> Any:
+        init_mongo_client()
+        try:
+            if inner_mcp_lifespan is not None:
+                async with inner_mcp_lifespan(fastapi_app):
+                    yield
+            else:
+                yield
+        finally:
+            await close_mongo_client()
 
     app = FastAPI(
-        lifespan=lifespan,
+        lifespan=app_lifespan,
         title="XenoDesk API",
         version="0.1.0",
         description=(
@@ -95,9 +117,18 @@ def create_app() -> FastAPI:
         # /mcp/<server> — read-only tools, authenticated by the same bearer token.
         app.mount("/mcp", mcp_app)
 
+    configure_otel(app)
+
     @app.get("/health", tags=["ops"])
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/metrics", tags=["ops"], include_in_schema=False)
+    async def metrics() -> Response:
+        return Response(
+            content=render_prometheus(mongo_trace_failures=failed_trace_write_count()),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
 
     @app.get("/health/ready", tags=["ops"])
     async def ready(response: Response) -> dict[str, str]:
@@ -131,7 +162,9 @@ def create_app() -> FastAPI:
         finally:
             await redis.aclose()
 
-        mongo = AsyncIOMotorClient(settings.mongo_uri, serverSelectionTimeoutMS=1000)
+        mongo: AsyncIOMotorClient[Any] = AsyncIOMotorClient(
+            settings.mongo_uri, serverSelectionTimeoutMS=1000
+        )
         try:
             await mongo.admin.command("ping")
             result["mongo"] = "ok"

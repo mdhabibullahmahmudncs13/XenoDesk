@@ -41,6 +41,8 @@ TENANT_TABLES = [
     "review_requests",
     "review_settings",
     "scheduled_jobs",
+    "supplier_quote_drafts",
+    "supplier_quotes",
     "tour_progress",
     "tour_steps",
 ]

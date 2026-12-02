@@ -59,6 +59,8 @@ from xenovarients.models.sourcing import (
     MarketSnapshot,
     SourcingCartListing,
     SourcingProfile,
+    SupplierQuote,
+    SupplierQuoteDraft,
     TrackedProduct,
 )
 from xenovarients.models.tenancy import (
@@ -147,6 +149,8 @@ __all__ = [
     "SkipReason",
     "SourcingCartListing",
     "SourcingProfile",
+    "SupplierQuote",
+    "SupplierQuoteDraft",
     "TourProgress",
     "TourState",
     "TourStep",
