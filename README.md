@@ -1,376 +1,341 @@
 # XenoDesk
 
-A sourcing and customer-intelligence workspace for small online sellers in Bangladesh.
-It takes a business from "here is a product I want to sell" to "here is the market, the
-competition, the local price band and what could go wrong".
+> **Sourcing, customer retention, and workspace intelligence for online sellers in Bangladesh.**  
+> Built with **FastAPI (Python 3.13)**, **PostgreSQL + pgvector (Row-Level Security)**, **Redis**, **MongoDB**, **Ollama**, and **Next.js 16 (Chart.js + D3)**.
 
-FastAPI (Python 3.13) + PostgreSQL/pgvector, Redis, MongoDB, and a Next.js 16 frontend.
+XenoDesk takes a merchant from *"here is a product I want to sell"* to *"here is local demand, Daraz competition, BDT price bands, supplier quote verification, repeat-buyer intelligence, and grounded customer support."*
 
-## What works today
+---
 
-| Area | Status |
+## Table of Contents
+
+- [Capabilities at a Glance](#capabilities-at-a-glance)
+- [Architecture](#architecture)
+- [Core Modules & Endpoints](#core-modules--endpoints)
+  - [1. Market Intelligence & Supplier Quotes](#1-market-intelligence--supplier-quotes)
+  - [2. Customer Genome & Co-Purchase Graph](#2-customer-genome--co-purchase-graph)
+  - [3. Agent Workspace, AI Guardrails & Evals](#3-agent-workspace-ai-guardrails--evals)
+  - [4. Read-Only MCP Servers](#4-read-only-mcp-servers)
+- [Quickstart (Local Development)](#quickstart-local-development)
+- [Docker & Single-Host Deployment](#docker--single-host-deployment)
+- [Observability & Operations](#observability--operations)
+- [Configuration](#configuration)
+- [Development Checks & CI/CD](#development-checks--cicd)
+- [Repository Layout](#repository-layout)
+- [Known Limitations](#known-limitations)
+- [Documentation](#documentation)
+
+---
+
+## Capabilities at a Glance
+
+| Module | What it Does | Status |
+| :--- | :--- | :--- |
+| **Onboarding** | Conversational intake capturing business profile one question at a time | **Live** |
+| **Market Intelligence** | Demand trends (Google Trends `BD`), Daraz competition & BDT price bands, risk labels, quality scores, Chart.js trend charts, and concise AI brief | **Live** (free keyless sources) |
+| **Supplier Quote Extraction** | PNG/JPEG upload, `ben+eng` Tesseract OCR (with manual fallback), grounded item extraction (`source_line` verified), draft preview & confirm | **Live** |
+| **Product Search & Sourcing Cart** | Resolve marketplace listing URLs and shortlist supplier/market candidates | **Live** (`/listings/resolve`, `/cart`); live supplier search unconnected |
+| **Customer Genome** | Repeat buyers, chronological order timelines, CSV order import (preview/confirm/template), returning-buyer bubbles, Restore Product waitlists, restock batch approval, D3 co-purchase network graph | **Live** over tenant-isolated APIs |
+| **Agent Workspace & AI Ops** | FAQ match, deterministic lookups, Bangla/English PII redaction, delimiter isolation, cited `GroundedAnswer` validation, opt-in MCP host calls, MongoDB execution traces | **Live** |
+| **Creator Commerce & Meta Ads** | Scaffolded models/routers; ad mutation and influencer workflows remain blocked by design | **Scaffolded / Read-only** |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Browser["Next.js 16 Frontend<br/>(Chart.js · D3 · :3000)"] -->|REST + Bearer JWT| API["FastAPI API Server<br/>(:8001 · /mcp/* · /metrics)"]
+    Worker["Background Worker<br/>(:9101 /metrics)"] -->|Scheduled & Async Jobs| PG[("PostgreSQL 16 + pgvector<br/>Tenant RLS via xenovarients_app")]
+    API --> PG
+    API --> Redis[("Redis 7<br/>Cache · Quotas · Realtime")]
+    Worker --> Redis
+    API -->|Post-commit traces| Mongo[("MongoDB 8<br/>TTL Workspace Traces")]
+    API -->|Chat & Embeddings| Ollama["Ollama<br/>(qwen2.5:7b · bge-m3)"]
+    API -.->|Optional Vector Backend| Qdrant[("Qdrant")]
+    Worker -.->|Optional Graph Profile| Neo4j[("Neo4j 5")]
+    API -.->|Email Dev / SMTP| Mail["MailHog / SMTP"]
+```
+
+**Core design invariants:**
+
+- **Strict Multi-Tenant Isolation:** `business_id` is derived exclusively from the verified JWT/principal, enforced in both SQLAlchemy session filters and PostgreSQL Row-Level Security (`xenovarients_app` non-owner role).
+- **Computed Numbers First:** Market figures, quality scores, and analytics are deterministically computed from retrieved data (`available: false` when missing or undersampled) rather than estimated by an LLM.
+- **Explicit Approval Gates:** Quote confirmations, CSV order imports, and restock customer messages always require a preview + explicit confirmation step.
+
+---
+
+## Core Modules & Endpoints
+
+### 1. Market Intelligence & Supplier Quotes
+
+`/research` answers demand, competition, and pricing questions using free public sources (`BD` Google Trends + Daraz Bangladesh catalogue) stored as tenant-scoped snapshots with a 12-hour TTL:
+
+- **Demand (`Chart.js`)**: Monthly 5-year interest chart, quarter-on-quarter direction, peak months, seasonality ratio, division breakdown, and related queries.
+- **Competition & Pricing**: Distinct seller count, HHI concentration, share with 50+ reviews, outlier-trimmed `p25 / median / p75 / min / max` BDT pricing, median discount, risk flags, and per-panel data quality scores (`0–100`).
+- **Executive Brief**: Synthesizes snapshot facts concisely (`POST /api/v1/sourcing/research/brief`).
+- **Supplier Quote OCR & Verification**: Upload PNG/JPEG supplier screenshots (`/api/v1/sourcing/quotes/preview`), extract structured line items linked to OCR `source_line` indices (falling back cleanly to manual entry when `tesseract` is absent), edit/confirm (`/quotes/{draft_id}/confirm`), and list saved quotes (`/quotes`). Confirmed quotes stay separate from automated Daraz/Trends snapshots.
+
+| Method & Path | Purpose |
 | :--- | :--- |
-| **Onboarding** — chat that captures the business profile, one question at a time | Live |
-| **Market Intelligence** — demand, competition, BDT prices, risks, data-quality score | Live, free sources only |
-| **Sourcing profile** — edit the saved details Market Intelligence reads | Live |
-| Product Search, Cart | Routes exist; supplier search is not connected |
-| **Customer Genome** — repeat buyers, history, bubbles, Restore Product | Live screens over real APIs |
-| Creator Commerce, Agent Workspace | Scaffolded screens and APIs; ads, collaboration and influencer screens are deliberately blocked |
+| `POST /api/v1/sourcing/research` | Run demand, competition, and BDT pricing research for a keyword |
+| `GET /api/v1/sourcing/research/latest` | Fetch cached snapshot by `?keyword=...` |
+| `POST /api/v1/sourcing/research/brief` | Generate grounded summary brief from the latest snapshot |
+| `POST /api/v1/sourcing/listings/resolve` | Resolve a product listing URL into structured details |
+| `GET / POST / DELETE /api/v1/sourcing/cart` | Manage Sourcing Cart shortlisted items |
+| `POST /api/v1/sourcing/quotes/preview` | Upload & OCR-extract a supplier quote draft |
+| `POST /api/v1/sourcing/quotes/{draft_id}/confirm` | Confirm audited quote items into `supplier_quotes` |
+| `GET /api/v1/sourcing/quotes` | List confirmed supplier quotes for the business |
 
-### Market Intelligence
+---
 
-`/research` answers three questions from **free, keyless** public sources:
+### 2. Customer Genome & Co-Purchase Graph
 
-- **Demand and trends** — Google Trends (geo `BD`, 5 years of relative interest):
-  current index, quarter-on-quarter direction, peak months, seasonality ratio,
-  interest by division, related queries.
-- **Competition** — Daraz Bangladesh's public catalogue endpoint: distinct sellers,
-  density, HHI concentration, share of sellers with 50+ reviews, median reviews and
-  rating, price dispersion.
-- **Prices and risks** — p25 / median / p75 / min / max in BDT after outlier removal,
-  median discount, plus risk labels (shelf competition, entrenched sellers,
-  seasonality, regional concentration, discount dependence) and an explicit
-  **"not assessed"** for supplier cost and import/certification.
+Available at `/customer-genome`:
 
-A **data-quality score** (0–100, from source coverage, sample size and freshness) is
-shown per panel and overall, and each run is stored as a tenant-scoped snapshot with
-a 12-hour TTL.
+- **Repeat Buyers & Order Timeline**: Derived repeat-buyer lists, CSV export, and per-customer timeline filtered by date/product (`/customer-genome/repeat-buyers`, `/customer-genome/history`).
+- **Historical CSV Order Import**: Owners and admins can download a CSV template, validate a preview (up to 500 orders/file, supporting `updated_at` corrections), and commit without firing review/message side effects ([CSV import guide](docs/future%20implementation/customer-genome-csv-order-import.md)).
+- **Co-Purchase Network (`D3.js`)**: Aggregates frequent variant pairs bought together in PostgreSQL (and projects to Neo4j via background job `JobType.graph_projection` when configured), rendered interactively on the Customer Genome overview screen.
+- **Restore Product & Restock Batches**: Track customer waitlists per product *and* variant, adjust local variant stock, maintain versioned templates rejecting stock-reservation promises, preview eligible recipients/skip reasons, and dispatch owner-confirmed emails with `Idempotency-Key` protection.
 
-The rule the module is built around: **numbers are computed, never generated**. A
-source that fails, or a sample that is too small, yields `available: false` with a
-reason — never a default or an estimate. The LLM layer never touches these figures.
+| Method & Path | Purpose |
+| :--- | :--- |
+| `GET /api/v1/customer-genome/repeat-buyers` & `/export` | Cursor-paginated repeat buyers & CSV export |
+| `GET / POST /api/v1/customer-genome/order-imports/*` | Download `template`, `preview`, and `confirm` CSV order imports |
+| `GET /api/v1/customers/{id}/history` | Customer order timeline and aggregate totals |
+| `GET /api/v1/customer-genome/co-purchases` | Frequent co-purchased product/variant pairs |
+| `GET / POST /api/v1/customer-genome/product-interests` | Manage Restore Product waiting lists & consent |
+| `POST /api/v1/customer-genome/inventory/stock` | Update variant stock levels (owner/admin) |
+| `GET / PUT /api/v1/customer-genome/restock-template` | Versioned restock notification templates |
+| `GET / POST /api/v1/customer-genome/restocks/*` | Preview batches & owner-confirm delivery |
 
-```http
-POST /api/v1/sourcing/research          {"keyword": "wireless earbuds"}
-GET  /api/v1/sourcing/research/latest  ?keyword=wireless%20earbuds
-```
+---
 
-Both require a bearer token. Snapshots are scoped to the caller's business by
-PostgreSQL RLS.
+### 3. Agent Workspace, AI Guardrails & Evals
 
-### Customer Genome
+`/api/v1/agent-workspace/` routes questions safely through ordered resolution layers:
 
-Customer Genome is available at `/customer-genome`.
+1. **FAQ Match & Blocked-Intent Filter** (`AnswerType.faq` / `blocked`)
+2. **Deterministic Tool Lookups** (e.g., active ad counts)
+3. **Opt-In MCP Tool Calls** (`MCP_CLIENT_ENABLED=true`, Redis per-tenant/user rate limit, `AnswerType.mcp`)
+4. **Grounded RAG (`OllamaClient`)**:
+   - **Bangla + English PII Redaction (`sanitize_for_llm`)**: Masks BD phone numbers (`+8801...`/`01...`), emails, and addresses before prompt construction.
+   - **Delimiter Isolation (`build_prompt`)**: Escapes and wraps untrusted user text (`<untrusted-user-question>`) and retrieved chunks (`<retrieved-data>`).
+   - **Strict Citation Validation (`validate_grounded_answer`)**: Enforces `GroundedAnswer` JSON (`answer`, `abstained`, `evidence_ids`) against retrieved chunk IDs and abstains if citations are empty or ungrounded.
+   - **Telemetry & Traces**: Records tokens and `AiUsageEvent.outcome`; emits non-blocking post-commit traces to MongoDB with configurable TTL (`GET /api/v1/agent-workspace/traces`).
 
-- **Repeat buyers** (`/customer-genome/repeat-buyers`) and **customer history**
-  (`/customer-genome/history`) — derived lists and a chronological order timeline
-  with date and product filters. Figures count qualifying orders only. Owners and
-  admins can preview and import a historical order CSV and export the filtered list.
-  Start from **Repeat buyers → Import orders → Download CSV template**.
-- **Returning-customer bubbles** — floated by the shell on every page; expanding one
-  shows previous orders, spend and last purchase, plus mark-seen and dismiss.
-- **Restore Product** (`/customer-genome/restore-product`, `/waiting-lists`) — staff
-  customer search, waiting lists grouped by product *and* variant, and adding a
-  customer's interest with channel, address and quantity.
-- **Restock events** (`/customer-genome/restock-events`) from the inventory mirror,
-  and **batch preview & confirm** per event: recipients, chosen channel, message,
-  eligibility with skip reasons, stock warning, owner-only confirm with an
-  `Idempotency-Key`, and per-recipient delivery history.
-- **Message template** — `GET`/`PUT /api/v1/customer-genome/restock-template`; a save
-  creates a new version and deactivates the old one, and a template that promises
-  reserved stock is rejected.
-
-```http
-GET  /api/v1/customer-genome/repeat-buyers
-GET  /api/v1/customer-genome/repeat-buyers/export
-GET  /api/v1/customer-genome/data-status
-POST /api/v1/customer-genome/order-imports/preview
-POST /api/v1/customer-genome/order-imports/confirm
-GET  /api/v1/customers/{id}/history
-GET  /api/v1/customer-genome/customers?q=...
-GET  /api/v1/customer-genome/products
-GET  /api/v1/customer-genome/product-interests
-GET  /api/v1/customer-genome/restocks
-GET  /api/v1/customer-genome/restocks/{id}/notifications
-```
-
-A restock event records the event and notifies the owner. Owner confirmation queues
-messages. For a workspace without a live inventory feed, an owner or admin can use
-**Restore product → Manage variant stock**. Staff can record consent and add the
-customer to the waiting list. The owner can preview a subsequent restock event and
-approve delivery. Configure the restock SMTP transport in the backend environment
-to send approved email.
-
-Historical CSV import populates the customer and order mirror without
-scheduling reviews or sending customer messages. It accepts up to 500 orders per file
-and supports corrections with a newer `updated_at`. The scheduled source adapter is
-still `StubSource` pending [OD-01](docs/decisions/OD-01.md).
-[CSV import guide](docs/future%20implementation/customer-genome-csv-order-import.md)
-
-## Quickstart
-
-Requirements: Docker, Python 3.13+, Node 22+.
+**Offline Evaluation & Adaptation Suite (`backend/evals/`):**
 
 ```bash
-# 1. Infrastructure: Postgres (55432), Redis (56379), Mongo (57017),
-#    MailHog (1025/8025), Ollama (11435)
+cd backend
+python -m evals.runner --fixtures evals/fixtures.json        # 50-case guardrail/abstention/citation eval
+python -m evals.market_brief.dataset                         # Build Market Brief training JSONL
+```
+
+---
+
+### 4. Read-Only MCP Servers
+
+Seven read-only MCP servers live in `backend/xenovarients/platform/mcp/` and are enabled by installing the optional `[mcp]` extra (`pip install -e ".[dev,mcp]"`):
+
+- **Streamable HTTP (mounted at `/mcp/<server>/` inside the API):** `customer_genome`, `restock`, `reviews`, `meta_ads`, `sourcing`, and `analytics` (authenticated with `Authorization: Bearer ...` and `X-Business-Id`).
+- **Stdio Server (`faq_server`):**
+  ```bash
+  XENODESK_BUSINESS_ID=<business-uuid> python -m xenovarients.platform.mcp.faq_server
+  ```
+- **Optional External Adapters:** Four tools support external URLs (`MCP_OUTBOUND_GATEWAY_URL`, `MCP_DEMAND_SIGNAL_URL`, `MCP_SOCIAL_LISTENING_URL`, `MCP_ANALYTICS_EXPORT_URL`). When unset, they report `available: false` with `reason: "not_configured"` without altering local behavior. See [`docs/future implementation/future-mcp-plan.md`](docs/future%20implementation/future-mcp-plan.md).
+
+---
+
+## Quickstart (Local Development)
+
+**Prerequisites:** Docker + Compose plugin, Python **3.13+**, Node **22+** (optional `tesseract-ocr` + `tesseract-ocr-ben` + `tesseract-ocr-eng` on the host if testing native OCR outside Docker).
+
+```bash
+# 1. Start core infrastructure:
+#    Postgres+pgvector (55432), Redis (56379), MongoDB (57017), MailHog (1025/8025), Ollama (11435)
 docker compose up -d
 
-# 2. Backend
+# 2. Backend setup & migration
 cd backend
 python -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"
-cp .env.example .env          # then set JWT_SECRET to 32+ random characters
-alembic upgrade head          # also creates the restricted xenovarients_app role
+pip install -e ".[dev,mcp]"
+cp .env.example .env            # Set JWT_SECRET (32+ random characters)
+alembic upgrade head            # Creates schema, RLS policies & xenovarients_app role
 
-# 3. Frontend
+# 3. Run API & Background Worker (separate terminals)
+uvicorn xenovarients.main:app --host 127.0.0.1 --port 8001 --reload
+xenovarients-worker             # Prometheus worker metrics on :9101
+
+# 4. Run Frontend
 cd ../frontend
 npm install
-npm run dev                   # http://localhost:3000
+npm run dev                     # http://localhost:3000 (calls http://localhost:8001 by default)
 ```
 
-Then start the API and the job worker in separate terminals:
+- **Swagger UI:** <http://localhost:8001/api/docs>
+- **MailHog UI:** <http://localhost:8025>
+- **Health Checks:** `/health`, `/health/ready`, `/health/dependencies`
+- **Auth Note:** Always open the app on `http://localhost:3000` (not `127.0.0.1`), because auth tokens are stored in `localStorage` and origin must stay consistent. Override the API URL with `NEXT_PUBLIC_API_BASE`.
+
+**Optional Infrastructure Profiles:**
 
 ```bash
-cd backend && . .venv/bin/activate
-uvicorn xenovarients.main:app --host 127.0.0.1 --port 8001 --reload
-
-# second terminal, same venv
-xenovarients-worker
+docker compose --profile qdrant up -d qdrant    # Optional Qdrant vector backend (VECTOR_BACKEND=qdrant)
+docker compose --profile neo4j up -d neo4j      # Optional Neo4j graph store (:7474 / :7687)
 ```
 
-- API docs: <http://127.0.0.1:8001/api/docs>
-- Health: `/health`, `/health/ready`, `/health/dependencies`
-- Create the first account at `/signup`; the workspace needs a signed-in session.
-- The frontend calls `http://localhost:8001` by default; override with
-  `NEXT_PUBLIC_API_BASE`.
+---
 
-Sign in through `localhost`, not `127.0.0.1` — tokens live in `localStorage` and the
-origin must stay stable.
+## Docker & Single-Host Deployment
 
-## Docker (full stack)
-
-The whole project also runs in containers. Secrets still come from `backend/.env` —
-the container URLs (Postgres, Redis, Mongo, Ollama) are set in `docker-compose.yml`.
+### Full-Stack Containers (`app` profile)
 
 ```bash
+cp backend/.env.example backend/.env   # Set JWT_SECRET + optional provider keys
 docker compose --profile app up -d --build
 ```
 
-- frontend <http://localhost:3000>, API <http://localhost:8001/api/docs>
-- `api` — `docker compose --profile app logs -f api`; it runs `alembic upgrade head` on
-  start, so the schema and the `xenovarients_app` role exist before it serves traffic.
-- `worker` — the job scheduler; starts only once the API healthcheck passes, so two
-  containers never migrate at the same time.
-- `frontend` — standalone Next.js build (`output: "standalone"`), non-root, port 3000.
-
-Without a profile, `docker compose up -d` still starts only the infrastructure services
-used by the local Python/Node workflow.
-
-`NEXT_PUBLIC_API_BASE` is inlined into the browser bundle at build time, so rebuild the
-frontend image after changing where the API lives:
+- `api` runs `alembic upgrade head` on startup and passes `/health/ready` before `worker` and `frontend` start (`backend/Dockerfile` bundles `tesseract-ocr` with `eng` + `ben`).
+- Because `NEXT_PUBLIC_API_BASE` is compiled into the Next.js standalone bundle at build time, rebuild the `frontend` image if its API origin changes:
 
 ```bash
 NEXT_PUBLIC_API_BASE=https://api.example.com docker compose --profile app build frontend
 docker compose --profile app up -d frontend
 ```
 
-Images are `backend/Dockerfile` (API and worker share it) and `frontend/Dockerfile`.
-Neither terminates TLS; put a reverse proxy in front of ports 8001 and 3000 for a real
-deployment, and keep `backend/.env` out of the image (it is in `.dockerignore`).
+### Single-Origin Production Overlay (`deploy/`)
 
-## Deployment (single host)
-
-The `deploy/` overlay turns this compose project into a single-origin deployment:
-`deploy/docker-compose.override.yml` switches `api`/`worker` to production settings and
-adds nginx, and `deploy/nginx.conf` serves the frontend at `/` and the API at `/api/`
-(plus `/health` and the `/mcp/` servers) from the same host. Because the browser only
-ever talks to one origin, the API's loopback-only CORS allowlist is never consulted
-and no application setting has to change.
+`deploy/docker-compose.override.yml` + `deploy/nginx.conf` switch `api`/`worker` to production mode (`ENVIRONMENT=production`, `DEBUG=false`), keep `NEXT_PUBLIC_API_BASE` relative (empty), and expose only Nginx on port `80` proxying `/`, `/api/`, `/health`, and `/mcp/`.
 
 ```bash
-cp backend/.env.example backend/.env    # then set JWT_SECRET to 32+ random characters
-
 docker compose -f docker-compose.yml -f deploy/docker-compose.override.yml \
   --profile app up -d --build
 ```
 
-- Run it from the repository root: the overlay's `./deploy/nginx.conf` bind mount
-  resolves against the project directory, which is the directory of the first compose
-  file.
-- Only port 80 is published. nginx proxies to `frontend:3000` and `api:8001` over the
-  compose network, so the API is not reachable directly, and it resolves those
-  upstreams per request through Docker's DNS, so it starts even while a service is
-  still coming up.
-- `api` and `worker` run with `ENVIRONMENT=production` and `DEBUG=false`; secrets still
-  come from `backend/.env` (`JWT_SECRET`, provider keys), and container URLs come from
-  `docker-compose.yml`.
-- `NEXT_PUBLIC_API_BASE` is inlined into the browser bundle, so it is fixed at build
-  time. The overlay leaves it **empty**, which means "same origin": the bundle calls
-  `/api/v1/...` relative to whatever host served the page, so one image works behind the
-  bare IP, a tunnel, or a future domain with no rebuild. Only set it when the API is on a
-  different origin from the site:
-
-  ```bash
-  NEXT_PUBLIC_API_BASE=https://api.example.com \
-    docker compose -f docker-compose.yml -f deploy/docker-compose.override.yml \
-    --profile app build frontend
-  ```
-
-- The base file still publishes the infrastructure ports (Postgres 55432, Redis 56379,
-  Mongo 57017, MailHog, Ollama). On an internet-facing host, drop those mappings or
-  keep the host firewall closed to them.
-- nginx speaks plain HTTP on port 80 and does not terminate TLS. Put a TLS terminator
-  in front of it for a real domain and allow the matching inbound TCP port; sessions
-  live in `localStorage`, so the origin must stay stable.
-- If the provider's security list still blocks port 80, the stack is reachable through a
-  Cloudflare quick tunnel without changing any cloud setting. The URL changes on every
-  restart, so treat it as a stopgap until the inbound rule exists:
-
-  ```bash
-  cloudflared tunnel --url http://localhost:80 --no-autoupdate
-  ```
-- Pushes to `master` deploy this on their own once CI is green
-  ([`deploy.yml`](.github/workflows/deploy.yml)); the command above is the same
-  sequence run by hand, and is what the workflow does on the host.
-
-Check it, then create the first account at `/signup`:
+Verify readiness on port `80`:
 
 ```bash
-curl http://127.0.0.1/health/ready    # {"status":"ok","database":"ok"}
-curl -I http://127.0.0.1/             # 200, the frontend
+curl http://127.0.0.1/health/ready   # {"status":"ok","database":"ok"}
+curl -I http://127.0.0.1/            # 200 OK
 ```
 
-## MCP servers
+> Put a TLS reverse proxy in front of port `80` and firewall off published dev DB/Redis/Mongo ports on internet-facing hosts. For quick ad-hoc testing without opening inbound ports: `cloudflared tunnel --url http://localhost:80 --no-autoupdate`.
 
-The seven read-only MCP servers are an optional extra: `pip install -e ".[mcp]"`. Without
-it the API is unchanged; with it, six of them are mounted inside the API process at
-`/mcp/<server>` — `customer_genome`, `restock`, `reviews`, `meta_ads`, `sourcing`,
-`analytics` — over Streamable HTTP, using the same `Authorization: Bearer …` and
-`X-Business-Id` headers as the API. The seventh runs over stdio and takes its tenant
-from the environment:
+---
+
+## Observability & Operations
+
+- **Prometheus Metrics:**
+  - API (`/metrics` on `:8001`): `xenodesk_http_requests_total`, `xenodesk_http_request_duration_ms`, `xenodesk_ollama_calls_total`, `xenodesk_mcp_calls_total`, `xenodesk_mongo_trace_failures_total`.
+  - Worker (`/metrics` on `WORKER_METRICS_PORT`, default `9101`): `xenodesk_jobs_total`, duration histograms, and trace failure counters.
+- **Structured Logging:** JSON logs include `service`, `logger`, `request_id` / `correlation_id`, and event metadata (`core/logging.py`, `api/middleware.py`).
+- **OpenTelemetry:** Disabled by default; set `OTEL_ENABLED=true`, `OTEL_SERVICE_NAME`, and `OTEL_EXPORTER_OTLP_ENDPOINT`.
+- **Optional Monitoring Stack (`deploy/observability/`):** Includes [prometheus.yml](deploy/observability/prometheus.yml), pre-provisioned Grafana dashboard [xenodesk-ops.json](deploy/observability/grafana/dashboards/xenodesk-ops.json), [filebeat.yml](deploy/observability/filebeat.yml), and [docker-compose.observability.yml](deploy/observability/docker-compose.observability.yml):
 
 ```bash
-XENODESK_BUSINESS_ID=<business uuid> python -m xenovarients.platform.mcp.faq_server
+docker compose -f deploy/observability/docker-compose.observability.yml up -d
 ```
 
-Every tool is read-only: they preview, compute or report, and never write.
-
-Four tools can add an **optional** third-party MCP source on top of the local answer:
-`list_sendable_batches`/`get_batch_status` (outbound gateway),
-`get_enriched_demand` (demand signal), `get_social_sentiment` (social listening) and
-`export_snapshot` (export destination). Each is disabled until its URL is set
-(`MCP_<SOURCE>_URL` in `backend/.env`); while unconfigured the tool answers
-`available: false` with `reason: "not_configured"` and the local data is unchanged.
-`export_snapshot` builds the snapshot but never pushes it — writing to a destination
-stays an owner action. See
-[`docs/future implementation/future-mcp-plan.md`](docs/future%20implementation/future-mcp-plan.md).
+---
 
 ## Configuration
 
-All settings come from the environment (`backend/.env`, see
-[`backend/.env.example`](backend/.env.example)). There are no secret defaults:
-`JWT_SECRET` is required and must be at least 32 characters.
+All environment variables are documented in [`backend/.env.example`](backend/.env.example).
 
-Two database URLs are intentional:
+| Group | Key Variables | Notes |
+| :--- | :--- | :--- |
+| **Security** | `JWT_SECRET`, `JWT_ALGORITHM` | No default secret; `JWT_SECRET` must be 32+ chars |
+| **PostgreSQL** | `DATABASE_URL`, `MIGRATION_DATABASE_URL` | `DATABASE_URL` uses RLS-restricted `xenovarients_app`; Alembic uses owner role |
+| **Datastores** | `REDIS_URL`, `MONGO_URI`, `MONGO_TRACE_TTL_SECONDS`, `VECTOR_BACKEND`, `QDRANT_URL`, `NEO4J_URI` | `VECTOR_BACKEND` supports `pgvector` (default) or `qdrant`; Neo4j sync is optional |
+| **LLM & Brief** | `OLLAMA_BASE_URL`, `LLM_CHAT_MODEL`, `MARKET_INTELLIGENCE_CHAT_MODEL`, `EMBEDDING_MODEL` | Defaults: `qwen2.5:7b` and `bge-m3` |
+| **MCP Client** | `MCP_CLIENT_ENABLED`, `MCP_BASE_URL`, `MCP_RATE_LIMIT_PER_MINUTE`, `MCP_CALL_TIMEOUT_SECONDS` | Opt-in host invocation with Redis sliding quota |
+| **Quote OCR** | `QUOTE_STORAGE_DIR`, `QUOTE_MAX_BYTES`, `QUOTE_MAX_PIXELS`, `QUOTE_OCR_TIMEOUT_SECONDS`, `QUOTE_RETENTION_HOURS` | Enforces image limits and bounded Tesseract runtime |
+| **Telemetry** | `WORKER_METRICS_PORT`, `OTEL_ENABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT` | Metrics port defaults to `9101` |
 
-- `DATABASE_URL` — the app connects as `xenovarients_app`, a non-owner role that is
-  subject to Row Level Security.
-- `MIGRATION_DATABASE_URL` — Alembic connects as the schema owner, which alone has
-  DDL rights.
+---
 
-Provider keys (Meta, SMS, email, hosted LLM) are optional and left empty until the
-matching feature is enabled.
+## Development Checks & CI/CD
 
-## Development checks
+### Local Verification Commands
 
 ```bash
+# Backend
 cd backend
-pip install -e ".[dev,mcp]"
-ruff check xenovarients tests
-pytest tests/unit -q -m "not integration"  # no services needed
-pytest -q                     # full suite, needs Postgres + Redis
+ruff check xenovarients evals tests
+pytest tests/unit -q -m "not integration and not mcp"   # Fast unit tests (no external services)
+pytest tests/unit -m mcp -q                            # MCP unit suite (requires .[mcp])
+REDIS_URL=redis://localhost:56379/0 pytest -q          # Full unit + integration + RLS suite
 
+# Frontend
 cd ../frontend
 npx tsc --noEmit
 npm run build
 ```
 
-## CI/CD
+### GitHub Actions ([`.github/workflows/`](.github/workflows))
 
-Two workflows live in [`.github/workflows/`](.github/workflows).
+- **[`ci.yml`](.github/workflows/ci.yml)** runs on push to `master` and pull requests:
+  - **Backend — lint and unit tests:** `.[dev]`, `ruff check xenovarients tests`, unit tests excluding `integration` and `mcp`.
+  - **Backend — MCP unit tests:** `.[dev,mcp]`, `pytest tests/unit -m mcp -q`.
+  - **Backend — integration tests:** `pgvector/pgvector:pg16` + `redis:7-alpine`, `alembic upgrade head`, and full `pytest -q`.
+  - **Frontend — typecheck and build:** `npm ci`, `npm audit --omit=dev --audit-level=high`, `npx tsc --noEmit`, `npm run build`.
+  - **Images — build and compose validation:** Validates `deploy/docker-compose.override.yml`, builds API & frontend images, and verifies packaged rule files.
+- **[`deploy.yml`](.github/workflows/deploy.yml)** deploys automatically on green `master` CI using `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, optional `DEPLOY_PATH` (default `~/xenodesk`), and optional `DEPLOY_KNOWN_HOSTS`.
 
-**`ci.yml`** runs on every push to `master` and every pull request, and cancels runs
-superseded by a newer push:
+> Strict full-repo `mypy` (older untouched modules have pre-existing annotations outside strict scope) and Next 16 `npm run lint` (`next lint` was removed in Next 16) are intentionally not CI gates; targeted `mypy --follow-imports=silent` is clean across recently implemented modules.
 
-| Job | What it proves |
-| :--- | :--- |
-| Backend — lint and unit tests | `ruff` is clean and the fast suite passes with no services running |
-| Backend — integration tests | `pgvector/pgvector:pg16` and `redis:7-alpine` service containers. `alembic upgrade head` creates the schema and app role, then the full backend suite runs against real services. |
-| Frontend — typecheck and build | `npm ci`, the production dependency audit, `tsc --noEmit` and `next build` |
-| Images — build and compose validation | both Dockerfiles build, and the production overlay passes `docker compose config` |
+---
 
-**`deploy.yml`** deploys after a green `ci.yml` run on `master`, or on manual dispatch.
-It fetches `origin/master`, resets the host checkout, rebuilds and restarts the stack
-with the overlay, then waits for `/health/ready` on the host and on the public origin. A
-health check that does not pass fails the run and prints the API and nginx log tails.
+## Repository Layout
 
-Repository secrets:
-
-| Secret | Purpose |
-| :--- | :--- |
-| `DEPLOY_HOST` | Hostname or IP of the server |
-| `DEPLOY_USER` | SSH user (needs `docker` group membership) |
-| `DEPLOY_SSH_KEY` | Private key for that user |
-| `DEPLOY_PATH` | Optional checkout path, default `~/xenodesk` |
-
-The host needs `git`, Docker and the compose plugin, and `DEPLOY_PATH` must be a clone
-of this repository whose `origin` the deploy user can fetch — the public HTTPS URL needs
-no credentials. `backend/.env` is untracked, so the deploy's `git reset --hard` leaves it
-in place; if the path currently holds an unpacked copy rather than a clone, move it
-aside, clone once and copy `backend/.env` back:
-
-```bash
-git clone <this repository> ~/xenodesk && mv ~/old-copy/backend/.env ~/xenodesk/backend/.env
+```text
+.
+├── backend/
+│   ├── alembic/versions/          # PostgreSQL DDL, xenovarients_app grants & RLS policies
+│   ├── evals/                     # 50-case AI evaluation harness & market_brief LoRA trainer
+│   ├── tests/                     # unit/, integration/, security/, and RLS test harness
+│   └── xenovarients/
+│       ├── api/                   # FastAPI routers (auth, sourcing, genome, workspace, etc.)
+│       ├── core/                  # Pydantic settings & structured JSON logging
+│       ├── db/                    # Async engine, tenant filter, PostgreSQL RLS helpers
+│       ├── jobs/                  # Job runner, scheduled handlers, worker entrypoint (:9101)
+│       ├── models/                # SQLAlchemy ORM models (tenant-scoped by default)
+│       └── platform/              # Pure logic & adapters (market, llm, mcp, graph, documents, vector, metrics)
+├── deploy/
+│   ├── docker-compose.override.yml
+│   ├── nginx.conf
+│   └── observability/             # Prometheus, Grafana dashboard & Filebeat configs
+├── docs/                          # PRD, TRD, ERD, architecture, ADRs, runbook & feature specs
+├── frontend/
+│   └── src/
+│       ├── app/                   # Next.js 16 App Router pages
+│       ├── components/            # SourcingWorkspace, DemandChart, SupplierQuoteUpload, CoPurchaseGraph, etc.
+│       ├── lib/                   # API client & helpers
+│       └── styles/                # Global stylesheet
+├── .github/workflows/             # CI and automated single-host deploy workflows
+└── docker-compose.yml             # Local infra + app, qdrant, and neo4j compose profiles
 ```
 
-`ssh-keyscan` records the host key on first use; if you would rather pin it, add a
-`DEPLOY_KNOWN_HOSTS` secret and append that instead of the `ssh-keyscan` line.
+---
 
-Two checks are deliberately not gates yet: `mypy` is configured strict in
-`backend/pyproject.toml` but the code does not pass it (18 errors in `xenovarients`,
-26 with tests), and `npm run lint` fails under Next 16, which removed `next lint`
-(it now reads `lint` as a directory). Adding either today would only create a
-permanently red job.
+## Known Limitations
 
-## Layout
+- **Google Trends & Daraz are unofficial endpoints:** They can rate-limit or change response shapes; XenoDesk retries a `429` once and explicitly reports `available: false` instead of estimating values. Commercial deployments should swap behind `platform/market/trends.py` and `daraz.py`.
+- **Supplier Cost / Customs / Certifications:** Sourcing snapshots report `"not assessed"` for automated landed costs; confirmed quotes come strictly from user-uploaded and reviewed supplier screenshots.
+- **Merchant Order Sync:** Live external store connectors and scheduled sync remain behind `StubSource` pending [OD-01](docs/decisions/OD-01.md); historical orders use CSV import (`order-imports/*`).
+- **Host OCR Binary:** Native Python runs require `tesseract` (`eng` + `ben`) on `PATH` for OCR text extraction; without it, quote preview safely falls back to `ocr_status: "ocr_unavailable"` with manual editing (Docker builds include Tesseract).
 
-```
-backend/
-  xenovarients/
-    api/           routers: auth, sourcing, genome, reviews, ads, workspace, …
-    models/        SQLAlchemy models (tenant-scoped by default)
-    platform/      adapters and pure logic: market/, source/, llm/, vector/, …
-    jobs/          job runner, handlers and the worker entrypoint
-    db/            session, tenant filter, RLS binding
-  alembic/         migrations (owner role, RLS policies, app-role grants)
-  tests/           unit (no services) and integration (live services)
-frontend/
-  src/app/         routes
-  src/components/  screens, including SourcingWorkspace (onboarding + research)
-  src/styles/      one global stylesheet
-deploy/            production overlay: compose override and the nginx single-origin config
-docs/              PRD, TRD, ERD, architecture, runbook and feature specs
-```
-
-## Known limitations
-
-- **Google Trends and Daraz are unofficial endpoints.** They are free but can change
-  shape or rate-limit; the UI reports that honestly instead of guessing. A persistent
-  429 is retried once, then surfaced. Both live behind small adapters
-  (`platform/market/trends.py`, `daraz.py`) so a licensed provider can replace them.
-- **Daraz's `robots.txt` disallows `/catalog/`.** The adapter makes one polite request
-  per research run, but commercial use needs a licensed data vendor or a partner
-  agreement behind the same `fetch_listings()` interface.
-- **No supplier cost, landed price, customs duty or certification.** The module says
-  "not assessed" rather than estimating them.
-- **Merchant order imports use CSV.** A live connector and scheduled merchant sync
-  depend on OD-01. Variant inventory comes from the inventory source.
+---
 
 ## Documentation
 
-- [`docs/Project.md`](docs/Project.md) — consolidated product requirements
-- [`docs/TRD.md`](docs/TRD.md) — technical requirements
-- [`docs/SYSTEM_DESIGN.md`](docs/SYSTEM_DESIGN.md) — architecture and data design
-- [`docs/xenovarients_features_structure_and_user_workflow.md`](docs/xenovarients_features_structure_and_user_workflow.md) — feature specs and journeys
-- [`docs/OPERATIONS_RUNBOOK.md`](docs/OPERATIONS_RUNBOOK.md) — running and troubleshooting
+| Document | Topic |
+| :--- | :--- |
+| [`docs/Project.md`](docs/Project.md) | Consolidated product requirements |
+| [`docs/TRD.md`](docs/TRD.md) | Technical requirements |
+| [`docs/SYSTEM_DESIGN.md`](docs/SYSTEM_DESIGN.md) | System architecture and data design |
+| [`docs/ERD.md`](docs/ERD.md) | Entity-relationship schema |
+| [`docs/xenovarients_features_structure_and_user_workflow.md`](docs/xenovarients_features_structure_and_user_workflow.md) | Feature specs and user workflows |
+| [`docs/OPERATIONS_RUNBOOK.md`](docs/OPERATIONS_RUNBOOK.md) | Running, monitoring, and troubleshooting |
+| [`docs/future implementation/`](docs/future%20implementation) | Implementation specs for MCP, CSV import, AI guardrails/evals, quotes OCR, graph/traces & telemetry |
