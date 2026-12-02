@@ -21,6 +21,7 @@ dependencies = [
     "python-multipart==0.0.20",
     "motor==3.7.1",
     "pgvector==0.4.1",
+    "tzdata==2026.6",
     "qdrant-client==1.15.1",
 ]
 

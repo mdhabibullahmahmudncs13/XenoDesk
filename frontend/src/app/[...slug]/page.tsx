@@ -9,6 +9,7 @@ import { Dashboard } from "../../components/Dashboard";
 import { SourcingWorkspace } from "../../components/SourcingWorkspace";
 import { BatchPreview } from "../../components/BatchPreview";
 import { GenomeOverview } from "../../components/GenomeOverview";
+import { Notifications } from "../../components/Notifications";
 import { RepeatBuyers } from "../../components/RepeatBuyers";
 import { RestockEvents } from "../../components/RestockEvents";
 import { RestoreProduct } from "../../components/RestoreProduct";
@@ -131,6 +132,7 @@ export default async function RoutedScreen({
   if (key === "tour" || key === "workspace/tour") return <Tour />;
   if (key === "customer-genome/history") return <CustomerHistory />;
   if (key === "customer-genome") return <GenomeOverview />;
+  if (key === "notifications") return <Notifications />;
   if (key === "customer-genome/repeat-buyers") return <RepeatBuyers />;
   if (
     key === "customer-genome/product-interests" ||
@@ -143,7 +145,7 @@ export default async function RoutedScreen({
     return <RestockEvents />;
   }
   if (key.startsWith("customer-genome/restock-events/") && key.endsWith("/preview")) {
-    return <BatchPreview eventId={key.split("/")[2]} />;
+    return <BatchPreview key={slug[2]} eventId={slug[2]} />;
   }
   return (
     <Screen

@@ -283,6 +283,17 @@ th { color: var(--muted); font-size: 12px; text-transform: capitalize; }
   padding: 10px 14px; font: inherit; color: var(--ink);
 }
 .cg-toolbar input[type="search"] { flex: 1 1 280px; max-width: 420px; }
+.cg-buyer-search { flex: 1 1 280px; max-width: 420px; }
+.cg-buyer-filters input[type="number"] { max-width: 8rem; }
+.cg-buyer-actions { margin-top: 0; justify-content: flex-end; }
+.cg-stack { display: grid; gap: 12px; margin-bottom: 20px; }
+.cg-stack .card-header, .cg-stack p { margin-block: 0; }
+.cg-stack .cg-form-actions { align-items: end; margin-top: 0; }
+.cg-stack summary, .cg-row-actions summary { cursor: pointer; }
+.cg-buyer-stats > div { display: grid; gap: 4px; }
+.cg-buyer-stats strong { font-size: 1.25rem; }
+.cg-row-actions { margin-top: 8px; min-inline-size: 8rem; }
+.cg-row-actions a { display: block; margin-top: 6px; }
 .cg-toolbar button, .cg-form-actions button { border: 0; cursor: pointer; }
 .cg-toolbar .secondary-action, .cg-form-actions .secondary-action { cursor: pointer; }
 .cg-note { color: var(--muted); font-size: 13px; margin: 0 0 16px; }

@@ -44,7 +44,7 @@ def decode_cursor(cursor: str | None) -> Cursor | None:
         raw = base64.urlsafe_b64decode(padded.encode("ascii"))
         data = json.loads(raw)
         return Cursor(value=str(data["v"]), id=str(data["i"]))
-    except (binascii.Error, ValueError, KeyError, UnicodeDecodeError) as exc:
+    except (binascii.Error, ValueError, KeyError, TypeError, UnicodeDecodeError) as exc:
         raise ValueError("Invalid cursor") from exc
 
 

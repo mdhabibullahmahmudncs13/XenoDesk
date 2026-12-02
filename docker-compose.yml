@@ -20,7 +20,8 @@ x-app-env-file: &app-env-file
     required: false
 
 x-app-build: &app-build
-  context: ./backend
+  context: .
+  dockerfile: backend/Dockerfile
 
 services:
   postgres:

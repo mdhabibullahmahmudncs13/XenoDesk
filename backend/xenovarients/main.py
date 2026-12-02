@@ -1,7 +1,7 @@
 """FastAPI application factory."""
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 
@@ -11,6 +11,7 @@ from xenovarients.api import (
     bubbles,
     events,
     genome,
+    genome_import,
     notifications,
     restock,
     review_permissions,
@@ -82,6 +83,7 @@ def create_app() -> FastAPI:
     app.include_router(events.router)
     app.include_router(bubbles.router)
     app.include_router(genome.router)
+    app.include_router(genome_import.router)
     app.include_router(notifications.router)
     app.include_router(restock.router)
     app.include_router(reviews.router)
@@ -98,7 +100,7 @@ def create_app() -> FastAPI:
         return {"status": "ok"}
 
     @app.get("/health/ready", tags=["ops"])
-    async def ready() -> dict[str, str]:
+    async def ready(response: Response) -> dict[str, str]:
         """Checks the database round-trip. Used by the container healthcheck."""
         from sqlalchemy import text
 
@@ -107,8 +109,9 @@ def create_app() -> FastAPI:
         try:
             async with engine.connect() as conn:
                 await conn.execute(text("SELECT 1"))
-        except Exception as exc:  # noqa: BLE001 - the healthcheck only needs the reason
-            return {"status": "degraded", "database": str(exc)[:200]}
+        except Exception:  # noqa: BLE001 - readiness reports any connection failure
+            response.status_code = 503
+            return {"status": "degraded", "database": "unavailable"}
         return {"status": "ok", "database": "ok"}
 
     @app.get("/health/dependencies", tags=["ops"])

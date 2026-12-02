@@ -14,6 +14,11 @@ export function clearAccessToken(): void {
 }
 
 export async function fetchApi<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetchApiResponse(path, init);
+  return response.json() as Promise<T>;
+}
+
+async function fetchApiResponse(path: string, init?: RequestInit): Promise<Response> {
   const token =
     typeof window === "undefined"
       ? undefined
@@ -39,7 +44,17 @@ export async function fetchApi<T>(path: string, init?: RequestInit): Promise<T> 
     }
     throw new Error(detail);
   }
-  return response.json() as Promise<T>;
+  return response;
+}
+
+export async function downloadApiFile(path: string, filename: string): Promise<void> {
+  const response = await fetchApiResponse(path);
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export type RealtimeEvent = { id: string; type: string; data: unknown };

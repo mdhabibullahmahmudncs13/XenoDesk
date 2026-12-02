@@ -1,9 +1,15 @@
 """Application settings. All configuration comes from the environment; no secrets have defaults."""
 
 from functools import lru_cache
+from os import getenv
+from pathlib import Path
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+CONFIG_DIR = Path(
+    getenv("XENOVARIENTS_CONFIG_DIR") or Path(__file__).resolve().parents[3] / "configs"
+)
 
 
 class Settings(BaseSettings):
@@ -53,6 +59,12 @@ class Settings(BaseSettings):
     sms_gateway_key: str | None = None
     email_api_key: str | None = None
     email_from_domain: str | None = None
+    restock_smtp_host: str | None = None
+    restock_smtp_port: int = Field(default=587, ge=1, le=65535)
+    restock_smtp_starttls: bool = True
+    restock_smtp_user: str | None = None
+    restock_smtp_password: str | None = None
+    restock_email_from: str | None = None
     llm_api_key: str | None = None
     llm_model: str = "claude-sonnet-4-5"
     influencer_suggestions_enabled: bool = False

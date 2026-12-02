@@ -41,11 +41,15 @@ type Variant = { id: string; name: string; is_available: boolean; stock_on_hand:
 type Product = { id: string; name: string; category: string | null; variants: Variant[] };
 
 const CHANNELS = ["email", "sms", "messenger", "whatsapp"] as const;
+const WAITING_PAGE_SIZE = 25;
 
 function RestoreProductView() {
-  const preselectedId = useSearchParams().get("customer_id");
+  const params = useSearchParams();
+  const preselectedId = params.get("customer_id");
 
   const [groups, setGroups] = useState<WaitingGroup[]>([]);
+  const [waitingOffset, setWaitingOffset] = useState(0);
+  const [hasMoreWaiting, setHasMoreWaiting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -55,6 +59,18 @@ function RestoreProductView() {
   const [searching, setSearching] = useState(false);
 
   const [products, setProducts] = useState<Product[]>([]);
+  const [catalogueError, setCatalogueError] = useState("");
+  const [catalogueLoading, setCatalogueLoading] = useState(true);
+  const [catalogueQuery, setCatalogueQuery] = useState("");
+  const [appliedCatalogueQuery, setAppliedCatalogueQuery] = useState("");
+  const [canManageStock, setCanManageStock] = useState(false);
+  const [stockProductId, setStockProductId] = useState("");
+  const [stockVariantId, setStockVariantId] = useState("");
+  const [stockSaving, setStockSaving] = useState(false);
+  const [stockNotice, setStockNotice] = useState("");
+  const [stockError, setStockError] = useState("");
+  const [stockEventId, setStockEventId] = useState<string | null>(null);
+  const [consent, setConsent] = useState(false);
   const [productId, setProductId] = useState("");
   const [variantId, setVariantId] = useState("");
   const [channel, setChannel] = useState<string>("email");
@@ -65,14 +81,17 @@ function RestoreProductView() {
   const [notice, setNotice] = useState("");
   const [formError, setFormError] = useState("");
 
-  const loadWaiting = useCallback(async () => {
+  const loadWaiting = useCallback(async (offset = 0) => {
     setLoading(true);
     setError("");
     try {
       const data = await fetchApi<WaitingListResponse>(
-        "/api/v1/customer-genome/product-interests?limit=100",
+        "/api/v1/customer-genome/product-interests?" +
+          new URLSearchParams({ limit: String(WAITING_PAGE_SIZE), offset: String(offset) }),
       );
       setGroups(data.items);
+      setWaitingOffset(offset);
+      setHasMoreWaiting(data.has_more);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to load waiting lists.");
     } finally {
@@ -80,12 +99,28 @@ function RestoreProductView() {
     }
   }, []);
 
+  const loadCatalogue = useCallback(async (query = "") => {
+    setCatalogueLoading(true);
+    setCatalogueError("");
+    try {
+      const data = await fetchApi<{ items: Product[] }>("/api/v1/customer-genome/products?" +
+        new URLSearchParams({ limit: "200", q: query }));
+      setProducts(data.items);
+      setAppliedCatalogueQuery(query);
+    } catch (err) {
+      setCatalogueError(err instanceof Error ? err.message : "Catalogue unavailable.");
+    } finally {
+      setCatalogueLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadWaiting();
-    fetchApi<{ items: Product[] }>("/api/v1/customer-genome/products?limit=200")
-      .then((data) => setProducts(data.items))
-      .catch(() => setProducts([]));
-  }, [loadWaiting]);
+    void loadCatalogue();
+    void fetchApi<{ role: string }>("/api/v1/auth/me")
+      .then(({ role }) => setCanManageStock(role === "owner" || role === "admin"))
+      .catch(() => setCanManageStock(false));
+  }, [loadWaiting, loadCatalogue]);
 
   useEffect(() => {
     if (!preselectedId) return;
@@ -125,7 +160,8 @@ function RestoreProductView() {
     setSelected(customer);
     setMatches([]);
     setCustomerQuery("");
-    setContactValue(contactOf(customer) ?? "");
+    setContactValue("");
+    setConsent(false);
   }
 
   const product = products.find((item) => item.id === productId) ?? null;
@@ -133,8 +169,7 @@ function RestoreProductView() {
 
   function chooseProduct(next: string) {
     setProductId(next);
-    const nextProduct = products.find((item) => item.id === next);
-    setVariantId(nextProduct?.variants[0]?.id ?? "");
+    setVariantId("");
   }
 
   async function addInterest(event: FormEvent) {
@@ -157,10 +192,12 @@ function RestoreProductView() {
           contact_channel: channel,
           contact_value: contactValue.trim() || null,
           quantity: quantity ? Number(quantity) : null,
+          consent_confirmed: consent,
         }),
       });
       setNotice(`${selected.name ?? "The customer"} was added to the waiting list.`);
       setQuantity("");
+      setConsent(false);
       await loadWaiting();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Unable to add the customer.");
@@ -169,7 +206,56 @@ function RestoreProductView() {
     }
   }
 
+  async function saveStock(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (stockSaving) return;
+    const fields = new FormData(event.currentTarget);
+    setStockSaving(true);
+    setStockNotice("");
+    setStockError("");
+    setStockEventId(null);
+    try {
+      const result = await fetchApi<{
+        product_id: string; variant_id: string; restock_event_id: string | null;
+      }>("/api/v1/customer-genome/inventory/stock", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          product_id: stockProductId || null,
+          product_name: fields.get("product_name"),
+          variant_id: stockVariantId || null,
+          variant_name: fields.get("variant_name"),
+          stock_on_hand: Number(fields.get("stock_on_hand")),
+        }),
+      });
+      setStockProductId(result.product_id);
+      setStockVariantId(result.variant_id);
+      setStockEventId(result.restock_event_id);
+      setStockNotice(result.restock_event_id ? "Stock saved. A restock event was created." : "Stock saved.");
+      const lookup = String(fields.get("product_name") ?? appliedCatalogueQuery).trim();
+      setCatalogueQuery(lookup);
+      await Promise.all([loadCatalogue(lookup), loadWaiting()]);
+    } catch (err) {
+      setStockError(err instanceof Error ? err.message : "Unable to save stock.");
+    } finally {
+      setStockSaving(false);
+    }
+  }
+
+  async function withdrawConsent(interestId: string) {
+    setNotice("");
+    setFormError("");
+    try {
+      await fetchApi("/api/v1/customer-genome/product-interests/" + interestId + "/withdraw-consent",
+        { method: "POST" });
+      setNotice("Restock permission withdrawn for this customer and channel.");
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "Unable to withdraw permission.");
+    }
+  }
+
   const totalWaiting = groups.reduce((sum, group) => sum + group.waiting_count, 0);
+  const stockVariants = products.find((item) => item.id === stockProductId)?.variants ?? [];
 
   return (
     <section className="screen" aria-labelledby="screen-title">
@@ -190,6 +276,80 @@ function RestoreProductView() {
           </Link>
         </div>
       </div>
+
+      <search>
+        <form className="cg-toolbar" method="get" action="/customer-genome/product-interests"
+          aria-label="Filter product catalogue" onSubmit={(event) => {
+          event.preventDefault();
+          setProductId("");
+          setVariantId("");
+          setStockProductId("");
+          setStockVariantId("");
+          void loadCatalogue(catalogueQuery.trim());
+        }}>
+          <label className="cg-field" htmlFor="catalogue-query">Find by product name
+            <input id="catalogue-query" name="q" type="search" maxLength={120}
+              value={catalogueQuery} onChange={(event) => setCatalogueQuery(event.target.value)} />
+          </label>
+          <button type="submit" className="secondary-action" disabled={catalogueLoading}>Find products</button>
+        </form>
+      </search>
+      {canManageStock && (
+        <details className="data-card cg-stack" id="manage-variant-stock"
+          open={params.get("manage_stock") === "1"}>
+          <summary>Manage variant stock</summary>
+          <p className="cg-note">Save an out-of-stock variant at zero. Updating that same variant to a positive quantity creates a restock event.</p>
+          <form className="cg-form-actions" method="post"
+            action="/api/v1/customer-genome/inventory/stock" onSubmit={saveStock}
+            aria-label="Manage variant stock" aria-busy={stockSaving}>
+            <div className="cg-field">
+              <label htmlFor="stock-product">Product</label>
+              <select id="stock-product" name="product_id" value={stockProductId}
+                onChange={(event) => { setStockProductId(event.target.value); setStockVariantId(""); }}>
+                <option value="">New product</option>
+                {products.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+            </div>
+            {!stockProductId && <label className="cg-field">Product name
+              <input name="product_name" maxLength={255} required />
+            </label>}
+            {!!stockProductId && <div className="cg-field">
+              <label htmlFor="stock-variant">Variant</label>
+              <select id="stock-variant" name="variant_id" value={stockVariantId}
+                onChange={(event) => setStockVariantId(event.target.value)}>
+                <option value="">New variant</option>
+                {stockVariants.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+            </div>}
+            {!stockVariantId && <label className="cg-field">Variant name
+              <input name="variant_name" maxLength={255} required placeholder="e.g. Red / M" />
+            </label>}
+            <label className="cg-field">Available units
+              <input key={stockVariantId} name="stock_on_hand" type="number" min="0"
+                max="2147483647" required
+                defaultValue={stockVariants.find((item) => item.id === stockVariantId)?.stock_on_hand} />
+            </label>
+            <button type="submit" className="primary-action" disabled={stockSaving}>
+              {stockSaving ? "Saving…" : "Save stock"}
+            </button>
+          </form>
+          <p role="status">{stockNotice}</p>
+          {stockError && <p role="alert">{stockError}</p>}
+          {stockEventId && <Link className="cg-link"
+            href={"/customer-genome/restock-events/" + stockEventId + "/preview"}>Open restock event</Link>}
+        </details>
+      )}
+      {catalogueLoading && <p role="status">Loading product catalogue…</p>}
+      {catalogueError && <div role="alert" className="state-card error">
+        <p>Unable to load the product catalogue. {catalogueError}</p>
+        <button className="secondary-action" type="button"
+          onClick={() => void loadCatalogue(catalogueQuery.trim())}>Retry catalogue</button>
+      </div>}
+      {!catalogueLoading && !catalogueError && products.length === 0 && <p role="status">
+        {appliedCatalogueQuery ? "No products match this search."
+          : <>No catalogue products yet. {canManageStock ? "Use Manage variant stock to add the first variant."
+            : "Ask an owner or admin to add a product variant."}</>}
+      </p>}
 
       <div className="cg-split">
         <form className="data-card cg-form" onSubmit={addInterest}>
@@ -300,7 +460,11 @@ function RestoreProductView() {
             <legend>Contact</legend>
             <label className="cg-field">
               <span>Channel</span>
-              <select value={channel} onChange={(event) => setChannel(event.target.value)}>
+              <select value={channel} onChange={(event) => {
+                setChannel(event.target.value);
+                setContactValue("");
+                setConsent(false);
+              }}>
                 {CHANNELS.map((option) => (
                   <option key={option} value={option}>
                     {option}
@@ -317,6 +481,13 @@ function RestoreProductView() {
                 placeholder="Defaults to the customer's email or phone"
               />
             </label>
+            {(channel === "email" || channel === "sms") && (
+              <label>
+                <input name="consent_confirmed" type="checkbox" checked={consent}
+                  onChange={(event) => setConsent(event.target.checked)} />
+                {" "}The customer agreed to receive restock notifications on this channel.
+              </label>
+            )}
             <label className="cg-field">
               <span>Quantity (optional)</span>
               <input
@@ -347,7 +518,7 @@ function RestoreProductView() {
         <div className="cg-groups">
           <div className="cg-groups-head">
             <strong>Waiting lists</strong>
-            <span className="chip">{totalWaiting} waiting</span>
+            <span className="chip">{totalWaiting} waiting{waitingOffset || hasMoreWaiting ? " on this page" : ""}</span>
           </div>
 
           {error && (
@@ -397,11 +568,23 @@ function RestoreProductView() {
                         {formatDate(entry.requested_at)}
                         {entry.quantity ? ` · ${entry.quantity} pcs` : ""}
                       </span>
+                      <button className="cg-link" type="button"
+                        onClick={() => void withdrawConsent(entry.interest_id)}>
+                        Withdraw restock consent
+                      </button>
                     </li>
                   ))}
                 </ul>
               </article>
             ))
+          )}
+          {!loading && (waitingOffset > 0 || hasMoreWaiting) && (
+            <div className="cg-form-actions" aria-label="Waiting list pages">
+              {waitingOffset > 0 && <button className="secondary-action" type="button"
+                onClick={() => void loadWaiting(waitingOffset - WAITING_PAGE_SIZE)}>Previous groups</button>}
+              {hasMoreWaiting && <button className="secondary-action" type="button"
+                onClick={() => void loadWaiting(waitingOffset + WAITING_PAGE_SIZE)}>Next groups</button>}
+            </div>
           )}
         </div>
       </div>

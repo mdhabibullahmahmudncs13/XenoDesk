@@ -33,9 +33,9 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: backend/pyproject.toml
-      - run: pip install -e ".[dev]"
+      - run: pip install -e ".[dev,mcp]"
       - run: ruff check xenovarients tests
-      - run: pytest tests/unit -q
+      - run: pytest tests/unit -q -m "not integration"
 
   integration:
     name: Backend — integration tests (Postgres + Redis)
@@ -84,7 +84,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: backend/pyproject.toml
-      - run: pip install -e ".[dev]"
+      - run: pip install -e ".[dev,mcp]"
       - name: Create the test database
         run: >-
           PGPASSWORD=xenovarients psql -h localhost -p 55432 -U xenovarients
@@ -123,7 +123,13 @@ jobs:
           docker compose -f docker-compose.yml -f deploy/docker-compose.override.yml
           --profile app config -q
       - name: Build the API image
-        run: docker build -t xenovarients-api:ci backend
+        run: docker build -f backend/Dockerfile -t xenovarients-api:ci .
+      - name: Verify packaged rule files
+        run: >-
+          docker run --rm -e JWT_SECRET --entrypoint python xenovarients-api:ci
+          -c 'from xenovarients.platform.sync import load_rules;
+          from xenovarients.platform.eligibility import load_rules as load_channels;
+          assert load_rules().repeat_buyer_min_orders >= 2; assert load_channels()'
       - name: Build the frontend image
         run: >-
           docker build -t xenovarients-frontend:ci

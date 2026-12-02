@@ -133,8 +133,7 @@ async def list_repeat_buyers(
             business_id=principal.business_id,
             limit=min(max(limit, 1), 100),
             cursor=cursor,
-            name_contains=name_contains,
-            since=since,
+            filters=genome.RepeatBuyerFilters(name_contains=name_contains, since=since),
         )
 
     return result(
@@ -146,7 +145,7 @@ async def list_repeat_buyers(
                 "phone_e164": buyer.phone_e164,
                 "email_normalised": buyer.email_normalised,
                 "order_count": buyer.order_count,
-                "total_spend": str(buyer.total_spend),
+                "total_spend": str(buyer.total_spend) if buyer.total_spend is not None else None,
                 "currency": buyer.currency,
                 "last_purchase_at": iso(buyer.last_purchase_at),
             }

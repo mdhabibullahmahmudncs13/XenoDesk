@@ -28,6 +28,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from xenovarients.core.config import CONFIG_DIR
 from xenovarients.models.customer import (
     Customer,
     CustomerOrder,
@@ -46,7 +47,6 @@ from xenovarients.platform.source import (
     SourceProduct,
 )
 
-CONFIG_DIR = Path(__file__).resolve().parents[3] / "configs"
 CONFIG_FILE = CONFIG_DIR / "qualifying_order_rules.json"
 
 
@@ -122,7 +122,7 @@ async def sync_customers(
         if not isinstance(record, SourceCustomer):
             continue
         seen += 1
-        await _upsert_customer(session, business_id=business_id, record=record)
+        await upsert_customer(session, business_id=business_id, record=record)
         upserted += 1
     await session.flush()
     return SyncReport(customers_seen=seen, customers_upserted=upserted)
@@ -157,7 +157,7 @@ async def sync_orders(
             # history of whoever later claims that id.
             skipped += 1
             continue
-        order = await _upsert_order(
+        order = await upsert_order(
             session, business_id=business_id, record=record, rules=active_rules
         )
         await schedule_review_request(session, business=business, order=order)
@@ -174,12 +174,25 @@ async def sync_inventory(
     source: CustomerOrderSource,
 ) -> SyncReport:
     """Pull products and variants from the source."""
+    inventory = await read_inventory(source)
+    return await apply_inventory(session, business_id=business_id, inventory=inventory)
+
+
+async def read_inventory(source: CustomerOrderSource) -> list[SourceProduct]:
+    return [
+        record
+        for record in await _drain(_paged(source, "fetch_inventory"))
+        if isinstance(record, SourceProduct)
+    ]
+
+
+async def apply_inventory(
+    session: AsyncSession, *, business_id: uuid.UUID, inventory: list[SourceProduct]
+) -> SyncReport:
     products = 0
     variants = 0
-    for record in await _drain(_paged(source, "fetch_inventory")):
-        if not isinstance(record, SourceProduct):
-            continue
-        product = await _upsert_product(session, business_id=business_id, record=record)
+    for record in inventory:
+        product = await upsert_product(session, business_id=business_id, record=record)
         products += 1
         for variant_record in record.variants:
             await _upsert_variant(
@@ -249,7 +262,7 @@ def _paged(source: CustomerOrderSource, method: str) -> Any:
     return getattr(source, method)
 
 
-async def _upsert_customer(
+async def upsert_customer(
     session: AsyncSession,
     *,
     business_id: uuid.UUID,
@@ -276,7 +289,7 @@ async def _upsert_customer(
     return customer
 
 
-async def _upsert_order(
+async def upsert_order(
     session: AsyncSession,
     *,
     business_id: uuid.UUID,
@@ -320,7 +333,7 @@ async def _upsert_order(
     order.is_returned = record.is_returned
     order.is_refunded = record.is_refunded
     order.delivered_at = record.delivered_at
-    order.source_payload = _order_payload(record)
+    order.source_payload = order_payload(record)
     order.source_updated_at = record.updated_at
     await session.flush()
 
@@ -376,7 +389,7 @@ async def _sync_order_items(
     await session.flush()
 
 
-async def _upsert_product(
+async def upsert_product(
     session: AsyncSession,
     *,
     business_id: uuid.UUID,
@@ -479,7 +492,7 @@ def _normalised_email(value: str | None) -> str | None:
     return normalise_email(value) or None
 
 
-def _order_payload(record: SourceOrder) -> dict[str, Any]:
+def order_payload(record: SourceOrder) -> dict[str, Any]:
     """The raw source order, kept so the flag can be re-derived later.
 
     The rule version changes what ``qualifying`` means; the payload is what lets the

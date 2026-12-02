@@ -21,7 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-CONFIG_DIR = Path(__file__).resolve().parents[3] / "configs"
+from xenovarients.core.config import CONFIG_DIR
+
 CONFIG_FILE = CONFIG_DIR / "channel_eligibility.json"
 
 

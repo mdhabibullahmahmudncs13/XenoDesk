@@ -15,10 +15,11 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, false, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.selectable import Subquery
 
 from xenovarients.models.customer import (
     Customer,
@@ -27,6 +28,7 @@ from xenovarients.models.customer import (
     Product,
     ProductVariant,
 )
+from xenovarients.platform.identity import normalise_phone
 from xenovarients.platform.sync import load_rules
 
 # The thresholds. Named, because the difference between them is the whole point.
@@ -52,7 +54,7 @@ class CustomerFigures:
     @property
     def is_repeat_buyer(self) -> bool:
         """Two or more — the Repeat Buyers list."""
-        return self.order_count >= REPEAT_BUYER_MIN_ORDERS
+        return self.order_count >= repeat_buyer_threshold()
 
 
 @dataclass(frozen=True)
@@ -88,7 +90,7 @@ class RepeatBuyer:
     phone_e164: str | None
     email_normalised: str | None
     order_count: int
-    total_spend: Decimal
+    total_spend: Decimal | None
     currency: str
     last_purchase_at: datetime | None
 
@@ -147,108 +149,94 @@ async def _currency_for(
     return result.scalar_one_or_none() or "BDT"
 
 
-async def repeat_buyers(
-    session: AsyncSession,
-    *,
-    business_id: uuid.UUID,
-    limit: int = 25,
-    cursor: str | None = None,
-    name_contains: str | None = None,
-    since: datetime | None = None,
-) -> tuple[list[RepeatBuyer], str | None]:
-    """The Repeat Buyers list, newest purchase first.
+@dataclass(frozen=True)
+class RepeatBuyerFilters:
+    name_contains: str | None = None
+    since: datetime | None = None
+    before: datetime | None = None
+    min_orders: int | None = None
+    max_orders: int | None = None
+    sort: Literal["recent", "orders"] = "recent"
 
-    A repeat buyer is a customer with **two or more qualifying orders** (OD-02). The
-    list is built from a join with the orders rather than from the customer's cached
-    counter, so a customer whose orders have been corrected appears or disappears
-    from the list accordingly.
-    """
-    from xenovarients.api.pagination import decode_cursor, encode_cursor
 
+def repeat_buyer_groups(business_id: uuid.UUID, filters: RepeatBuyerFilters) -> Subquery:
     conditions = [Customer.business_id == business_id, CustomerOrder.qualifying.is_(True)]
-    if name_contains:
-        conditions.append(Customer.name.ilike(f"%{name_contains}%"))
-
-    if since is not None:
-        conditions.append(CustomerOrder.ordered_at >= since)
-
-    having = func.count(CustomerOrder.id) >= REPEAT_BUYER_MIN_ORDERS
-
+    if filters.name_contains:
+        conditions.append(Customer.name.icontains(filters.name_contains, autoescape=True))
+    if filters.since is not None:
+        conditions.append(CustomerOrder.ordered_at >= filters.since)
+    if filters.before is not None:
+        conditions.append(CustomerOrder.ordered_at < filters.before)
+    count = func.count(CustomerOrder.id)
+    minimum = max(repeat_buyer_threshold(), filters.min_orders or 0)
     query = (
         select(
             Customer.id,
             Customer.name,
             Customer.phone_e164,
             Customer.email_normalised,
-            func.count(CustomerOrder.id),
-            func.coalesce(func.sum(CustomerOrder.total_amount - CustomerOrder.refund_amount), 0),
-            func.max(CustomerOrder.ordered_at),
-            func.max(CustomerOrder.currency),
+            count.label("order_count"),
+            func.sum(CustomerOrder.total_amount - CustomerOrder.refund_amount).label("spend"),
+            func.max(CustomerOrder.ordered_at).label("last_purchase"),
+            func.min(CustomerOrder.currency).label("currency"),
+            func.count(func.distinct(CustomerOrder.currency)).label("currency_count"),
         )
         .join(CustomerOrder, CustomerOrder.customer_id == Customer.id)
         .where(*conditions)
         .group_by(Customer.id)
-        .having(having)
-        .order_by(func.max(CustomerOrder.ordered_at).desc(), Customer.id)
+        .having(count >= minimum)
     )
+    if filters.max_orders is not None:
+        query = query.having(count <= filters.max_orders)
+    return query.subquery()
 
+
+async def repeat_buyers(
+    session: AsyncSession,
+    *,
+    business_id: uuid.UUID,
+    limit: int = 25,
+    cursor: str | None = None,
+    filters: RepeatBuyerFilters = RepeatBuyerFilters(),
+) -> tuple[list[RepeatBuyer], str | None]:
+    """Page through repeat buyers using the selected sort key and customer ID."""
+    from xenovarients.api.pagination import decode_cursor, encode_cursor
+
+    buyers = repeat_buyer_groups(business_id, filters)
+    sort_key = buyers.c.order_count if filters.sort == "orders" else buyers.c.last_purchase
+    query = select(buyers).order_by(sort_key.desc(), buyers.c.id)
     after = decode_cursor(cursor)
-    if after is not None:
-        last_purchase = datetime.fromisoformat(after.value)
-        # The cursor compares against the customer's *latest* qualifying order, which
-        # is an aggregate — so it has to be computed in a subquery rather than in the
-        # outer WHERE, where Postgres rejects an aggregate.
-        last_purchase_per_customer = (
-            select(
-                CustomerOrder.customer_id.label("customer_id"),
-                func.max(CustomerOrder.ordered_at).label("last_purchase_at"),
-            )
-            .where(
-                CustomerOrder.business_id == business_id,
-                CustomerOrder.qualifying.is_(True),
-            )
-            .group_by(CustomerOrder.customer_id)
-            .subquery()
+    if after:
+        value = (
+            int(after.value) if filters.sort == "orders" else datetime.fromisoformat(after.value)
         )
-        query = query.join(
-            last_purchase_per_customer,
-            last_purchase_per_customer.c.customer_id == Customer.id,
-        )
+        if isinstance(value, datetime) and value.tzinfo is None:
+            raise ValueError("Invalid cursor")
+        if isinstance(value, int) and not 0 <= value <= 2**63 - 1:
+            raise ValueError("Invalid cursor")
         query = query.where(
-            (last_purchase_per_customer.c.last_purchase_at < last_purchase)
-            | (
-                (last_purchase_per_customer.c.last_purchase_at == last_purchase)
-                & (Customer.id > uuid.UUID(after.id))
-            )
+            (sort_key < value) | ((sort_key == value) & (buyers.c.id > uuid.UUID(after.id)))
         )
 
-    query = query.limit(limit + 1)
-    rows = (await session.execute(query)).all()
-
-    has_more = len(rows) > limit
-    rows = rows[:limit]
-
-    buyers = [
+    rows = (await session.execute(query.limit(limit + 1))).all()
+    entries = [
         RepeatBuyer(
-            customer_id=row[0],
-            name=row[1],
-            phone_e164=row[2],
-            email_normalised=row[3],
-            order_count=int(row[4]),
-            total_spend=Decimal(str(row[5] or 0)).quantize(Decimal("0.01")),
-            currency=row[7] or "BDT",
-            last_purchase_at=row[6],
+            customer_id=row.id,
+            name=row.name,
+            phone_e164=row.phone_e164,
+            email_normalised=row.email_normalised,
+            order_count=row.order_count,
+            total_spend=row.spend if row.currency_count == 1 else None,
+            currency=row.currency,
+            last_purchase_at=row.last_purchase,
         )
-        for row in rows
+        for row in rows[:limit]
     ]
-
     next_cursor = None
-    if has_more and buyers:
-        last = buyers[-1]
-        if last.last_purchase_at is not None:
-            next_cursor = encode_cursor(last.last_purchase_at.isoformat(), last.customer_id)
-
-    return buyers, next_cursor
+    if len(rows) > limit:
+        last = rows[limit - 1]
+        next_cursor = encode_cursor(last._mapping[sort_key.key], last.id)
+    return entries, next_cursor
 
 
 async def customer_history(
@@ -299,11 +287,13 @@ async def customer_history(
     after = decode_cursor(cursor)
     if after is not None:
         last_ordered = datetime.fromisoformat(after.value)
+        if last_ordered.tzinfo is None:
+            raise ValueError("Invalid cursor")
         query = query.where(
             (CustomerOrder.ordered_at < last_ordered)
             | (
                 (CustomerOrder.ordered_at == last_ordered)
-                & (CustomerOrder.id < uuid.UUID(after.id))
+                & (CustomerOrder.id > uuid.UUID(after.id))
             )
         )
 
@@ -389,13 +379,11 @@ class DirectoryEntry:
     phone_e164: str | None
     email_normalised: str | None
     order_count: int
-    total_spend: Decimal
+    total_spend: Decimal | None
     currency: str
     last_purchase_at: datetime | None
 
-    @property
-    def is_repeat_buyer(self) -> bool:
-        return self.order_count >= REPEAT_BUYER_MIN_ORDERS
+    is_repeat_buyer: bool
 
 
 async def customer_directory(
@@ -412,11 +400,16 @@ async def customer_directory(
     """
     conditions = [Customer.business_id == business_id]
     if query and query.strip():
-        needle = f"%{query.strip()}%"
+        needle = query.strip()
         conditions.append(
-            func.coalesce(Customer.name, "").ilike(needle)
-            | func.coalesce(Customer.phone_e164, "").ilike(needle)
-            | func.coalesce(Customer.email_normalised, "").ilike(needle)
+            Customer.name.icontains(needle, autoescape=True)
+            | Customer.phone_e164.icontains(needle, autoescape=True)
+            | Customer.email_normalised.icontains(needle, autoescape=True)
+            | (
+                Customer.phone_e164 == normalise_phone(needle)
+                if any(character.isdigit() for character in needle)
+                else false()
+            )
         )
 
     rows = (
@@ -432,6 +425,7 @@ async def customer_directory(
                 ),
                 func.max(CustomerOrder.ordered_at),
                 func.max(CustomerOrder.currency),
+                func.count(func.distinct(CustomerOrder.currency)),
             )
             .outerjoin(
                 CustomerOrder,
@@ -448,6 +442,7 @@ async def customer_directory(
     ).all()
 
     has_more = len(rows) > limit
+    threshold = repeat_buyer_threshold()
     entries = [
         DirectoryEntry(
             customer_id=row[0],
@@ -455,8 +450,11 @@ async def customer_directory(
             phone_e164=row[2],
             email_normalised=row[3],
             order_count=int(row[4] or 0),
-            total_spend=Decimal(str(row[5] or 0)).quantize(Decimal("0.01")),
+            total_spend=Decimal(str(row[5] or 0)).quantize(Decimal("0.01"))
+            if row[8] <= 1
+            else None,
             last_purchase_at=row[6],
+            is_repeat_buyer=row[4] >= threshold,
             currency=row[7] or "BDT",
         )
         for row in rows[:limit]
@@ -494,7 +492,10 @@ async def product_catalogue(
     """The products and variants staff can add a customer to (RP-02)."""
     conditions = [Product.business_id == business_id]
     if query and query.strip():
-        conditions.append(Product.name.ilike(f"%{query.strip()}%"))
+        conditions.append(Product.name.icontains(query.strip(), autoescape=True))
+    selected_products = (
+        select(Product.id).where(*conditions).order_by(Product.name, Product.id).limit(limit)
+    )
 
     rows = (
         await session.execute(
@@ -514,9 +515,8 @@ async def product_catalogue(
                     ProductVariant.business_id == business_id,
                 ),
             )
-            .where(*conditions)
-            .order_by(Product.name, ProductVariant.name)
-            .limit(limit * 20)
+            .where(*conditions, Product.id.in_(selected_products))
+            .order_by(Product.name, Product.id, ProductVariant.name, ProductVariant.id)
         )
     ).all()
 
@@ -543,5 +543,5 @@ async def product_catalogue(
             category=entry["category"],
             variants=tuple(entry["variants"]),
         )
-        for product_id, entry in list(products.items())[:limit]
+        for product_id, entry in products.items()
     ]

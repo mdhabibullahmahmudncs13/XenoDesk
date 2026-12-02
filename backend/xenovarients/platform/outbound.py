@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from xenovarients.core.config import get_settings
@@ -136,23 +136,39 @@ async def claim_pending(
     business_id: uuid.UUID,
     limit: int = 50,
     now: datetime | None = None,
+    channel: str | None = None,
+    restock_batch_id: uuid.UUID | None = None,
+    exclude_restock: bool = False,
 ) -> list[OutboundMessage]:
     """Fetch pending messages that are due.
 
     ``next_attempt_at`` is the retry schedule; a message with no value is due now.
     """
     moment = now or datetime.now(UTC)
+    conditions = [
+        OutboundMessage.business_id == business_id,
+        OutboundMessage.status == OutboundStatus.pending.value,
+        or_(OutboundMessage.next_attempt_at.is_(None), OutboundMessage.next_attempt_at <= moment),
+    ]
+    if channel is not None:
+        conditions.append(OutboundMessage.channel == channel)
+    if exclude_restock:
+        conditions.append(OutboundMessage.purpose != "restock")
+    if restock_batch_id is not None:
+        conditions.extend(
+            [
+                OutboundMessage.ref_id == restock_batch_id,
+                OutboundMessage.purpose == "restock",
+            ]
+        )
     result = await session.execute(
         select(OutboundMessage)
-        .where(
-            OutboundMessage.business_id == business_id,
-            OutboundMessage.status == OutboundStatus.pending.value,
-        )
-        .order_by(OutboundMessage.created_at)
+        .where(*conditions)
+        .order_by(OutboundMessage.created_at, OutboundMessage.id)
         .limit(limit)
+        .with_for_update(skip_locked=True)
     )
-    messages = list(result.scalars().all())
-    return [m for m in messages if m.next_attempt_at is None or m.next_attempt_at <= moment]
+    return list(result.scalars().all())
 
 
 async def dispatch_one(
@@ -205,7 +221,10 @@ async def dispatch_one(
             await session.flush()
             return message
 
-    result = adapter.send(
+    from asyncio import to_thread
+
+    result = await to_thread(
+        adapter.send,
         to_address=message.to_address,
         body=message.body,
         reference=str(message.idempotency_key),
@@ -266,12 +285,21 @@ async def _recheck_eligibility(
     from xenovarients.platform.eligibility import check as check_eligibility
 
     permission = await session.scalar(
-        select(ContactPermission).where(
+        select(ContactPermission)
+        .where(
             ContactPermission.business_id == message.business_id,
             ContactPermission.customer_id == message.customer_id,
             ContactPermission.channel == message.channel,
         )
+        .with_for_update()
     )
+    if (
+        message.purpose == "restock"
+        and permission is not None
+        and permission.contact_value
+        and permission.contact_value != message.to_address
+    ):
+        return "contact_changed"
 
     decision = check_eligibility(
         rules,
@@ -279,15 +307,16 @@ async def _recheck_eligibility(
         has_consent=(
             permission is not None
             and permission.eligible
-            and (
-                not permission.purposes
-                or message.purpose in permission.purposes
-            )
+            and (not permission.purposes or message.purpose in permission.purposes)
         ),
         has_verified_identity=permission is not None,
         opted_out=permission is not None and permission.opted_out_at is not None,
         has_contact_value=bool(message.to_address),
-        channel_enabled=True,
+        channel_enabled=(
+            bool(rules.get("defaults", {}).get(message.channel))
+            if message.purpose == "restock"
+            else True
+        ),
     )
     return None if decision.eligible else decision.reason
 
@@ -300,6 +329,8 @@ async def dispatch_batch(
     limit: int = 50,
     rules: dict[str, Any] | None = None,
     redis: Any | None = None,
+    restock_batch_id: uuid.UUID | None = None,
+    exclude_restock: bool = False,
 ) -> dict[str, int]:
     """Send a batch of pending messages.
 
@@ -310,11 +341,16 @@ async def dispatch_batch(
     caused it share one transaction, and whoever calls the dispatcher decides where
     that transaction ends.
     """
-    messages = await claim_pending(session, business_id=business_id, limit=limit)
+    messages = await claim_pending(
+        session,
+        business_id=business_id,
+        channel=adapter.channel,
+        limit=limit,
+        restock_batch_id=restock_batch_id,
+        exclude_restock=exclude_restock,
+    )
     counts = {"sent": 0, "failed": 0, "retried": 0, "skipped": 0, "deferred": 0}
     for message in messages:
-        if message.channel != adapter.channel:
-            continue
         await dispatch_one(session, message=message, adapter=adapter, rules=rules, redis=redis)
         if message.status == OutboundStatus.sent.value:
             counts["sent"] += 1

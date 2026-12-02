@@ -11,9 +11,8 @@ idempotency_key)`` is unique, so scheduling the same logical job twice creates o
 row. The second schedule returns the existing job rather than raising, because
 "schedule this review request" being called twice is normal, not an error.
 
-**Claiming is atomic.** Two workers must not run the same job. The claim is a single
-``UPDATE ... WHERE state = 'pending'`` — the row lock Postgres takes makes exactly
-one worker win.
+**Claiming is atomic.** A bounded locked batch selects pending jobs. The update
+marks those rows claimed and returns them to the worker that acquired the locks.
 """
 
 import logging
@@ -67,14 +66,14 @@ async def schedule(
         payload=payload or {},
         idempotency_key=idempotency_key,
     )
-    session.add(job)
     try:
-        await session.flush()
+        async with session.begin_nested():
+            session.add(job)
+            await session.flush()
     except IntegrityError:
         # Another worker scheduled the same key between our SELECT and our INSERT.
         # The unique constraint is the real arbiter; roll back to the savepoint and
         # read the row the other worker created.
-        await session.rollback()
         winner: ScheduledJob | None = await session.scalar(
             select(ScheduledJob).where(
                 ScheduledJob.business_id == business_id,
@@ -96,22 +95,30 @@ async def claim_due(
 ) -> list[ScheduledJob]:
     """Atomically claim the jobs that are due, so no two workers run the same one.
 
-    The claim is one ``UPDATE`` with ``state = 'pending'`` in the WHERE clause. The
-    row lock Postgres takes on that update means exactly one worker wins each row,
-    and the ``RETURNING`` clause gives the winner back exactly what it claimed.
+    Materialize the locked IDs so PostgreSQL cannot rescan the limited selection
+    for each updated row and claim more than one batch.
     """
     moment = now or datetime.now(UTC)
-    result = await session.execute(
-        update(ScheduledJob)
+    due = (
+        select(ScheduledJob.id)
         .where(
             ScheduledJob.business_id == business_id,
             ScheduledJob.state == JobState.pending.value,
             ScheduledJob.run_at <= moment,
         )
+        .order_by(ScheduledJob.run_at, ScheduledJob.id)
+        .limit(limit)
+        .with_for_update(skip_locked=True)
+        .cte("due_jobs")
+        .prefix_with("MATERIALIZED", dialect="postgresql")
+    )
+    result = await session.execute(
+        update(ScheduledJob)
+        .where(ScheduledJob.id.in_(select(due.c.id)))
         .values(state=JobState.claimed.value)
         .returning(ScheduledJob)
     )
-    return list(result.scalars().all())
+    return sorted(result.scalars().all(), key=lambda job: (job.run_at, job.id))
 
 
 async def complete(session: AsyncSession, *, job: ScheduledJob) -> ScheduledJob:

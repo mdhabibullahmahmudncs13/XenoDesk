@@ -14,7 +14,7 @@ What these tests pin, in the order the feature runs:
 
 import inspect
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -29,7 +29,9 @@ from xenovarients.models.outbound import MessageTemplate, OutboundMessage
 from xenovarients.models.platform import Notification
 from xenovarients.models.restock import ProductInterest, RestockBatch, RestockEvent
 from xenovarients.models.tenancy import AuditLog, Business
-from xenovarients.platform.restock import detect_restocks
+from xenovarients.platform import channels
+from xenovarients.platform.outbound import StubAdapter
+from xenovarients.platform.restock import current_stock, detect_restocks, refresh_inventory
 from xenovarients.platform.source import (
     SourceFixtures,
     SourceProduct,
@@ -40,6 +42,17 @@ from xenovarients.platform.source import (
 pytestmark = pytest.mark.integration
 
 TEMPLATE_BODY = "Hi {{customer_name}}, {{product_name}} is back at {{business_name}}."
+
+
+@pytest.fixture(autouse=True)
+def restock_email(monkeypatch):
+    monkeypatch.setattr(channels, "restock_adapters", lambda: {"email": StubAdapter("email")})
+
+
+async def _approval_payload(client, event_url, headers, template_id):
+    response = await client.get(event_url + "/preview", headers=headers)
+    assert response.status_code == 200, response.text
+    return {"template_id": str(template_id), "preview_revision": response.json()["revision"]}
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -369,7 +382,8 @@ async def test_confirming_queues_the_eligible_only_and_replays(
 
     token = await _token(client)
     headers = {"Authorization": f"Bearer {token}", "Idempotency-Key": "confirm-once"}
-    payload = {"template_id": str(seeded["template"].id)}
+    event_url = f"/api/v1/customer-genome/restocks/{seeded['event'].id}"
+    payload = await _approval_payload(client, event_url, headers, seeded["template"].id)
 
     first = await client.post(
         f"/api/v1/customer-genome/restocks/{seeded['event'].id}/notifications",
@@ -422,7 +436,10 @@ async def test_a_second_confirmation_key_cannot_duplicate_a_message(
 
     token = await _token(client)
     url = f"/api/v1/customer-genome/restocks/{seeded['event'].id}/notifications"
-    payload = {"template_id": str(seeded["template"].id)}
+    payload = await _approval_payload(
+        client, url.removesuffix("/notifications"),
+        {"Authorization": f"Bearer {token}"}, seeded["template"].id,
+    )
 
     first = await client.post(
         url,
@@ -491,10 +508,12 @@ async def test_confirming_is_owner_only(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("refresh", [False, True])
 async def test_detection_records_the_transition_and_sends_nothing(
     session: AsyncSession,
     users_and_memberships,
     bind,
+    refresh,
 ):
     """RP-04: an event and a notification, and no route to a customer."""
     _owner, _staff, membership, _ = users_and_memberships
@@ -520,7 +539,14 @@ async def test_detection_records_the_transition_and_sends_nothing(
     session.add(variant)
     await session.commit()
 
-    source = StubSource(
+    class CountingSource(StubSource):
+        fetches = 0
+
+        async def fetch_inventory(self, cursor):
+            self.fetches += 1
+            return await super().fetch_inventory(cursor)
+
+    source = CountingSource(
         SourceFixtures(
             products=(
                 SourceProduct(
@@ -542,18 +568,22 @@ async def test_detection_records_the_transition_and_sends_nothing(
     )
     moment = datetime.now(UTC)
 
-    first = await detect_restocks(
-        session, business_id=business.id, source=source, fetched_at=moment
-    )
+    async def run_once():
+        if refresh:
+            return await refresh_inventory(session, business_id=business.id, source=source)
+        return await detect_restocks(
+            session, business_id=business.id, source=source, fetched_at=moment
+        )
+
+    first = await run_once()
     await session.commit()
-    second = await detect_restocks(
-        session, business_id=business.id, source=source, fetched_at=moment
-    )
+    second = await run_once()
     await session.commit()
 
     assert first.events_created == 1
     assert first.notifications_created == 1
     assert second.events_created == 0  # the same transition is not announced twice
+    assert source.fetches == 2
 
     await bind(business.id)
     events = (await session.execute(select(RestockEvent))).scalars().all()
@@ -565,6 +595,12 @@ async def test_detection_records_the_transition_and_sends_nothing(
     assert events[0].notified_owner_at is not None
     assert len(notifications) == 1
     assert messages == []
+    if refresh:
+        assert variant.stock_on_hand == 4
+        variant.stock_on_hand = 0
+        variant.is_available = False
+        variant.last_inventory_sync_at = events[0].detected_at - timedelta(seconds=1)
+        assert await current_stock(session, events[0]) == 0
 
 
 def test_the_detection_worker_has_no_send_path():
@@ -590,10 +626,13 @@ async def test_the_delivery_history_reports_each_recipient(
 
     token = await _token(client)
     url = f"/api/v1/customer-genome/restocks/{seeded['event'].id}/notifications"
+    headers = {"Authorization": f"Bearer {token}"}
     confirmed = await client.post(
         url,
-        json={"template_id": str(seeded["template"].id)},
-        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "history"},
+        json=await _approval_payload(
+            client, url.removesuffix("/notifications"), headers, seeded["template"].id
+        ),
+        headers={**headers, "Idempotency-Key": "history"},
     )
     assert confirmed.status_code == 201, confirmed.text
 

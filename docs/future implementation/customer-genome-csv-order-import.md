@@ -1,25 +1,53 @@
 # Customer Genome CSV order import
 
-**Status:** Planned. [OD-01](../decisions/OD-01.md) already discusses CSV/SFTP as a source adapter. This guide describes the merchant-facing upload, preview, and confirmation workflow for historical orders.
+**Status** Implemented for historical order exports. A live merchant adapter and recurring
+sync are tracked in [OD-01](../decisions/OD-01.md).
 
-## Upload and preview
+## Import a file
 
-Add **Import Orders** to [Genome Overview](../../frontend/src/components/GenomeOverview.tsx) and use the existing [API client](../../frontend/src/lib/api.ts). Provide a UTF-8 CSV template with one row per order. Require source order ID, source customer ID, order timestamp with timezone, status, total amount, and currency. Support optional customer email and phone if supplied. Preview qualifying-order status using the same rules as sync.
+1. Sign in as a workspace owner or admin and open **Customer Genome → Repeat buyers**.
+2. Choose **Import orders → Download CSV template**. Fill in one row per order in a UTF-8
+   CSV, with up to 500 rows and 1 MiB per file.
+3. Select the file and choose **Preview CSV**. Check the counts for new, updated,
+   unchanged, and qualifying orders. Correct any reported rows and preview again.
+4. Choose **Confirm import**. The list and import timestamp refresh after the transaction
+   commits. **Find any customer** opens the history for customers with fewer than two
+   qualifying orders.
 
-Add authenticated preview and confirm routes under the [Genome API](../../backend/xenovarients/api/genome.py), using existing principal, role, and tenant checks. Parse with Python's `csv` module and enforce file-size and row limits. Validate dates, supported statuses, currencies, amounts, duplicate IDs within the file, and customer references. Return counts and row-numbered errors. Keep the preview free of writes to customer or order records. Use a short-lived staging record scoped to the business and uploader. Expire it and avoid logging raw CSV values.
+## CSV columns
 
-## Confirm and import
+| Column | Value |
+| --- | --- |
+| `source_order_id`, `source_customer_id` | Required stable identifiers from the export. Use the same values whenever updating the same order or customer. |
+| `ordered_at` | Required ISO date and time with an explicit timezone, such as `2026-11-30T14:00:00+06:00`. |
+| `status` | Required. Use `pending`, `paid`, `completed`, `cancelled`, `returned`, or `refunded`. |
+| `total_amount`, `currency` | Required nonnegative amount and the workspace currency, normally `BDT`. |
+| `refund_amount` | Optional decimal amount. For `refunded`, set it to the order total. |
+| `updated_at` | Optional ISO timestamp when first importing. For a correction, use a timestamp newer than the stored one. |
+| `customer_name`, `email`, `phone` | Optional. Phone and email are normalized. Shared contacts across conflicting customer IDs require review. |
+| `items` | Optional JSON array in one CSV cell. Each item has `product_id`, `product_name`, `quantity` and `line_total`. An omitted value preserves existing line items on correction. Use `[]` to clear them explicitly. |
 
-- Map rows to [`SourceCustomer` and `SourceOrder`](../../backend/xenovarients/platform/source.py). Match stable source customer IDs within the tenant and reuse existing normalization. Surface ambiguous identity matches and skip unresolved rows unless the upload contains a valid customer record.
-- Reuse the order upsert, qualifying rules, and rollup logic in [`platform/sync.py`](../../backend/xenovarients/platform/sync.py). Extract the shared ingestion step if needed. The current scheduled `sync_orders` flow also schedules review requests. Historical imports should ingest and recompute figures without enqueuing review requests or outbound messages.
-- Verify the existing source-ID uniqueness constraints before mixing exports from multiple systems. Use stable source-aware keys or add a source namespace consistently across customer and order lookups. Skip identical existing rows and report conflicting rows for review. Recheck duplicates and conflicts inside the confirm transaction. Make repeated confirmation return the saved result without importing twice.
-- Return imported, skipped, and conflicted counts. Record confirmation in the existing audit flow with actor, business and counts. Expire the staged file and show the refreshed customer history and repeat-buyer figures.
+If the source includes line items, encode the cell with normal CSV quoting. For example,
+the decoded value of the `items` cell can be:
 
-## Acceptance checks
+```json
+[{"product_id":"P-1","product_name":"Kurta","quantity":1,"line_total":"1200.00"}]
+```
 
-- An authorized merchant can upload, preview, and confirm historical orders through Customer Genome.
-- Invalid rows and conflicting identities receive actionable errors. Currency and timezone handling match the CSV contract.
-- Re-uploading the same file or retrying confirmation preserves order and rollup counts. A failed confirmation leaves no partial import.
-- A second business cannot preview or confirm the first business's upload. Historical imports enqueue no customer messages or review requests.
+## How confirmation works
 
-Select **User Uploads / Bulk Import** on the submission form once the workflow passes these checks.
+- Preview issues a short-lived token tied to the exact file, operator, and business.
+  The server stores no staging copy. Confirmation takes the file and token, locks the
+  business for concurrent imports, validates again, and writes the changes and audit
+  counts in one transaction. Replays with identical data do not create duplicates.
+- The import uses the existing [Customer Genome ingestion](../../backend/xenovarients/platform/sync.py)
+  and [qualifying rules](../../configs/qualifying_order_rules.json). It creates no review
+  requests or outbound sends. Existing order records keep their customer assignment.
+- CSV source IDs use a `csv:` namespace and are unique within the business. This workflow
+  assumes a single CSV export source per business. Map IDs before integrating a live
+  connector with overlapping history. Product line items populate History and its product
+  filter. Live stock and variant availability come from the inventory source.
+
+[Import API](../../backend/xenovarients/api/genome_import.py) ·
+[CSV importer](../../backend/xenovarients/platform/order_import.py) ·
+[Integration tests](../../backend/tests/integration/test_repeat_buyers_workflow.py)

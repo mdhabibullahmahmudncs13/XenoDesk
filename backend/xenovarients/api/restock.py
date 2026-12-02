@@ -5,11 +5,15 @@ requires the Owner role plus an ``Idempotency-Key`` (RP-07, RP-08). Everything e
 reads or records an interest a staff member entered.
 """
 
+import json
+import re
 import uuid
+from dataclasses import asdict
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,14 +25,21 @@ from xenovarients.api.deps import (
     require_owner,
 )
 from xenovarients.api.errors import BadRequest, Conflict, NotFound
+from xenovarients.core.security import hash_payload
 from xenovarients.models.customer import Customer, Product, ProductVariant
-from xenovarients.models.outbound import MessageTemplate
-from xenovarients.models.restock import RestockEvent
-from xenovarients.platform import restock
+from xenovarients.models.messaging import ContactPermission
+from xenovarients.models.outbound import MessageTemplate, OutboundPurpose
+from xenovarients.models.platform import JobType
+from xenovarients.models.restock import ProductInterest, RestockEvent
+from xenovarients.models.tenancy import Business
+from xenovarients.platform import audit, restock
+from xenovarients.platform.identity import normalise_phone
+from xenovarients.platform.scheduler import schedule
 
 router = APIRouter(prefix="/api/v1/customer-genome", tags=["customer-genome"])
 
 CHANNELS = {"email", "sms", "messenger", "whatsapp"}
+CHANNEL_OVERRIDES = TypeAdapter(dict[str, str])
 
 
 class WaitingEntryOut(BaseModel):
@@ -80,6 +91,7 @@ async def list_product_interests(
     product_id: uuid.UUID | None = Query(default=None),
     variant_id: uuid.UUID | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=2_147_483_647),
 ) -> WaitingListOut:
     """The waiting lists, grouped by product and variant — variants are never mixed."""
     groups, has_more = await restock.waiting_list(
@@ -88,6 +100,7 @@ async def list_product_interests(
         product_id=product_id,
         variant_id=variant_id,
         limit=limit,
+        offset=offset,
     )
     return WaitingListOut(
         items=[
@@ -114,8 +127,119 @@ class InterestIn(BaseModel):
     product_id: uuid.UUID
     variant_id: uuid.UUID
     contact_channel: str = "email"
-    contact_value: str | None = None
-    quantity: int | None = None
+    contact_value: str | None = Field(default=None, max_length=320)
+    quantity: int | None = Field(default=None, ge=1, le=2_147_483_647)
+    consent_confirmed: bool = False
+
+
+async def _lock_business(session: AsyncSession, business_id: uuid.UUID) -> None:
+    # The idempotency reservation already holds a foreign-key lock on the business.
+    await session.scalar(
+        select(Business.id).where(Business.id == business_id).with_for_update(key_share=True)
+    )
+
+
+class StockIn(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    product_id: uuid.UUID | None = None
+    product_name: str | None = Field(default=None, min_length=1, max_length=255)
+    variant_id: uuid.UUID | None = None
+    variant_name: str | None = Field(default=None, min_length=1, max_length=255)
+    stock_on_hand: int = Field(ge=0, le=2_147_483_647)
+
+
+@router.post("/inventory/stock")
+async def update_variant_stock(
+    body: StockIn,
+    principal: Principal = Depends(require_admin),
+    session: AsyncSession = Depends(get_tenant_session),
+) -> dict[str, str | None]:
+    """Enter stock manually for a variant without an external inventory feed."""
+    business_id = principal.business_id
+    await _lock_business(session, business_id)
+    if body.product_id:
+        product = await session.scalar(
+            select(Product).where(Product.business_id == business_id, Product.id == body.product_id)
+        )
+        if product is None:
+            raise NotFound("No such product.")
+    elif body.product_name and body.variant_name and body.variant_id is None:
+        source_id = "manual:" + hash_payload(body.product_name.casefold())
+        product = await session.scalar(
+            select(Product).where(
+                Product.business_id == business_id, Product.source_product_id == source_id
+            )
+        )
+        if product is None:
+            product = Product(
+                business_id=business_id, name=body.product_name, source_product_id=source_id
+            )
+            session.add(product)
+            await session.flush()
+    else:
+        raise BadRequest("Select a product or enter a new product and variant name.")
+
+    if not body.variant_id and not body.variant_name:
+        raise BadRequest("Select a variant or enter a new variant name.")
+    variant_key = "manual:" + hash_payload(f"{product.id}:{(body.variant_name or '').casefold()}")
+    variant = await session.scalar(
+        select(ProductVariant)
+        .where(
+            ProductVariant.business_id == business_id,
+            ProductVariant.product_id == product.id,
+            ProductVariant.id == body.variant_id
+            if body.variant_id
+            else ProductVariant.source_variant_id == variant_key,
+        )
+        .with_for_update()
+    )
+    existing = variant is not None
+    if variant is None:
+        if body.variant_id:
+            raise NotFound("No such variant for this product.")
+        variant = ProductVariant(
+            business_id=business_id,
+            product_id=product.id,
+            name=body.variant_name,
+            source_variant_id=variant_key,
+        )
+        session.add(variant)
+    elif variant.source_variant_id and not variant.source_variant_id.startswith("manual:"):
+        raise Conflict("Update this variant in its connected inventory source.")
+
+    previous = variant.stock_on_hand if existing and variant.is_available else 0
+    moment = datetime.now(UTC)
+    variant.stock_on_hand = body.stock_on_hand
+    variant.is_available = body.stock_on_hand > 0
+    variant.last_inventory_sync_at = moment
+    await session.flush()
+    event = None
+    if existing and previous == 0 and variant.is_available:
+        event, _ = await restock.record_restock(
+            session,
+            variant=variant,
+            product_name=product.name,
+            stock=variant.stock_on_hand,
+            moment=moment,
+            source="manual",
+            source_ref=f"manual:{uuid.uuid4()}",
+        )
+    await audit.record(
+        session,
+        business_id=business_id,
+        actor_user_id=principal.user_id,
+        action="inventory.stock_updated",
+        target_type="product_variant",
+        target_id=str(variant.id),
+        metadata={"previous_stock": previous, "stock_on_hand": body.stock_on_hand},
+    )
+    await session.commit()
+    return {
+        "product_id": str(product.id),
+        "variant_id": str(variant.id),
+        "restock_event_id": str(event.id) if event else None,
+    }
 
 
 @router.post("/product-interests", status_code=201)
@@ -155,9 +279,64 @@ async def add_product_interest(
     if variant is None or variant.product_id != product.id:
         raise BadRequest("That variant does not belong to that product.")
 
-    value = body.contact_value or _default_contact(customer, body.contact_channel)
+    value = (body.contact_value or "").strip() or _default_contact(customer, body.contact_channel)
     if not value:
         raise BadRequest("The customer has no address on this channel; pass contact_value.")
+    if body.contact_channel == "email":
+        value = value.lower()
+        if not re.fullmatch(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+", value):
+            raise BadRequest("Enter a valid email address.")
+    if body.contact_channel in {"sms", "whatsapp"}:
+        value = normalise_phone(value)
+        if not re.fullmatch(r"\+[1-9][0-9]{7,14}", value):
+            raise BadRequest("Enter a valid phone number with its country code.")
+
+    await _lock_business(session, principal.business_id)
+    if body.consent_confirmed:
+        if body.contact_channel not in {"email", "sms"}:
+            raise BadRequest("Record permission for email or SMS.")
+        permission = await session.scalar(
+            select(ContactPermission)
+            .where(
+                ContactPermission.business_id == principal.business_id,
+                ContactPermission.customer_id == customer.id,
+                ContactPermission.channel == body.contact_channel,
+            )
+            .with_for_update()
+        )
+        if permission is None:
+            permission = ContactPermission(
+                business_id=principal.business_id,
+                customer_id=customer.id,
+                channel=body.contact_channel,
+                contact_value=value,
+                eligible=True,
+                source="staff_restock",
+                purposes=[OutboundPurpose.restock.value],
+            )
+            session.add(permission)
+        else:
+            if permission.opted_out_at is not None:
+                raise Conflict(
+                    "This channel is opted out. Resolve the opt-out before recording consent."
+                )
+            if permission.contact_value and permission.contact_value != value:
+                raise Conflict("The existing consent is for a different address on this channel.")
+            if not permission.eligible:
+                permission.eligible = True
+                permission.purposes = [OutboundPurpose.restock.value]
+            elif permission.purposes and OutboundPurpose.restock.value not in permission.purposes:
+                permission.purposes = [*permission.purposes, OutboundPurpose.restock.value]
+            permission.contact_value = value
+        await audit.record(
+            session,
+            business_id=principal.business_id,
+            actor_user_id=principal.user_id,
+            action=audit.AuditAction.consent_changed,
+            target_type="customer",
+            target_id=str(customer.id),
+            metadata={"purpose": OutboundPurpose.restock.value, "channel": body.contact_channel},
+        )
 
     row = await restock.add_interest(
         session,
@@ -183,6 +362,51 @@ async def add_product_interest(
     )
 
 
+@router.post("/product-interests/{interest_id}/withdraw-consent")
+async def withdraw_restock_consent(
+    interest_id: uuid.UUID,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_tenant_session),
+) -> dict[str, bool]:
+    interest = await session.scalar(
+        select(ProductInterest).where(
+            ProductInterest.id == interest_id, ProductInterest.business_id == principal.business_id
+        )
+    )
+    if interest is None:
+        raise NotFound("No such waiting-list entry.")
+    permission = await session.scalar(
+        select(ContactPermission)
+        .where(
+            ContactPermission.business_id == principal.business_id,
+            ContactPermission.customer_id == interest.customer_id,
+            ContactPermission.channel == interest.contact_channel,
+        )
+        .with_for_update()
+    )
+    if permission is not None:
+        purposes = permission.purposes or [purpose.value for purpose in OutboundPurpose]
+        permission.purposes = [
+            purpose for purpose in purposes if purpose != OutboundPurpose.restock
+        ]
+        if not permission.purposes:
+            permission.eligible = False
+        await audit.record(
+            session,
+            business_id=principal.business_id,
+            actor_user_id=principal.user_id,
+            action=audit.AuditAction.consent_revoked,
+            target_type="customer",
+            target_id=str(interest.customer_id),
+            metadata={
+                "purpose": OutboundPurpose.restock.value,
+                "channel": interest.contact_channel,
+            },
+        )
+        await session.commit()
+    return {"withdrawn": True}
+
+
 class RestockEventOut(BaseModel):
     """One detected restock, with its waiting demand (RP-04, RP-09)."""
 
@@ -203,6 +427,22 @@ class RestockEventsOut(BaseModel):
     items: list[RestockEventOut] = []
 
 
+def _event_out(event: restock.RestockEventSummary) -> RestockEventOut:
+    return RestockEventOut(
+        id=str(event.event_id),
+        product_id=str(event.product_id),
+        product_name=event.product_name,
+        variant_id=str(event.variant_id),
+        variant_name=event.variant_name,
+        detected_at=event.detected_at.isoformat(),
+        stock_after=event.stock_after,
+        waiting_count=event.waiting_count,
+        batch_count=event.batch_count,
+        last_batch_at=event.last_batch_at.isoformat() if event.last_batch_at else None,
+        preview_url=f"/customer-genome/restock-events/{event.event_id}/preview",
+    )
+
+
 @router.get("/restocks")
 async def list_restock_events(
     principal: Principal = Depends(get_principal),
@@ -217,26 +457,21 @@ async def list_restock_events(
         product_id=product_id,
         limit=limit,
     )
-    return RestockEventsOut(
-        items=[
-            RestockEventOut(
-                id=str(event.event_id),
-                product_id=str(event.product_id),
-                product_name=event.product_name,
-                variant_id=str(event.variant_id),
-                variant_name=event.variant_name,
-                detected_at=event.detected_at.isoformat(),
-                stock_after=event.stock_after,
-                waiting_count=event.waiting_count,
-                batch_count=event.batch_count,
-                last_batch_at=(
-                    event.last_batch_at.isoformat() if event.last_batch_at else None
-                ),
-                preview_url=f"/customer-genome/restock-events/{event.event_id}/preview",
-            )
-            for event in events
-        ]
+    return RestockEventsOut(items=[_event_out(event) for event in events])
+
+
+@router.get("/restocks/{event_id}")
+async def get_restock_event(
+    event_id: uuid.UUID,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_tenant_session),
+) -> RestockEventOut:
+    events = await restock.restock_events(
+        session, business_id=principal.business_id, event_id=event_id, limit=1
     )
+    if not events:
+        raise NotFound("No such restock event.")
+    return _event_out(events[0])
 
 
 class TemplateOut(BaseModel):
@@ -291,10 +526,9 @@ async def save_restock_template(
     text = body.body.strip()
     if not text:
         raise BadRequest("The template body cannot be empty.")
+    await _lock_business(session, principal.business_id)
     try:
-        template = await restock.set_template(
-            session, business_id=principal.business_id, body=text
-        )
+        template = await restock.set_template(session, business_id=principal.business_id, body=text)
     except restock.ReservationLanguageRejected as exc:
         raise BadRequest(str(exc)) from exc
     await session.commit()
@@ -323,6 +557,9 @@ class PreviewOut(BaseModel):
     """The batch preview the owner confirms (RP-05, RP-07, RP-09)."""
 
     restock_event_id: str
+    revision: str
+    template_id: uuid.UUID | None = None
+    template_version: int
     waiting_count: int
     eligible_count: int
     skipped_count: int
@@ -331,12 +568,28 @@ class PreviewOut(BaseModel):
     recipients: list[PreviewRecipientOut] = []
 
 
+def _preview_revision(
+    event_id: uuid.UUID, template: MessageTemplate, preview: restock.BatchPreview
+) -> str:
+    snapshot = [event_id, template.id, template.version, template.body, asdict(preview)]
+    return hash_payload(json.dumps(snapshot, sort_keys=True, default=str))
+
+
+def _validated_overrides(overrides: dict[str, str] | None) -> dict[str, str]:
+    overrides = overrides or {}
+    unknown = set(overrides.values()) - CHANNELS
+    if unknown:
+        raise BadRequest(f"Unknown channel in channel_overrides: {', '.join(sorted(unknown))}.")
+    return overrides
+
+
 @router.get("/restocks/{event_id}/preview")
 async def preview_restock(
     event_id: uuid.UUID,
     principal: Principal = Depends(get_principal),
     session: AsyncSession = Depends(get_tenant_session),
     template_id: uuid.UUID | None = Query(default=None),
+    channel_overrides: str | None = Query(default=None, max_length=10_000),
 ) -> PreviewOut:
     """What confirming this event would send. Writes nothing.
 
@@ -347,19 +600,29 @@ async def preview_restock(
     if template_id is not None:
         template = await _template_or_404(session, principal.business_id, template_id)
     else:
-        template = await restock.template_for_preview(
-            session, business_id=principal.business_id
-        )
+        template = await restock.template_for_preview(session, business_id=principal.business_id)
 
     try:
-        batch_preview = await restock.preview(
-            session, business_id=principal.business_id, event=event, template=template
+        overrides = (
+            CHANNEL_OVERRIDES.validate_json(channel_overrides) if channel_overrides else None
         )
+        batch_preview = await restock.preview(
+            session,
+            business_id=principal.business_id,
+            event=event,
+            template=template,
+            channel_overrides=_validated_overrides(overrides),
+        )
+    except ValidationError as exc:
+        raise BadRequest("Channel overrides must map customer IDs to channels.") from exc
     except restock.ReservationLanguageRejected as exc:
         raise BadRequest(str(exc)) from exc
 
     return PreviewOut(
         restock_event_id=str(event.id),
+        revision=_preview_revision(event.id, template, batch_preview),
+        template_id=template.id,
+        template_version=template.version,
         waiting_count=batch_preview.waiting_count,
         eligible_count=batch_preview.eligible_count,
         skipped_count=batch_preview.skipped_count,
@@ -383,9 +646,10 @@ async def preview_restock(
 class ConfirmIn(BaseModel):
     """The owner's confirmation of a previewed batch (RP-07)."""
 
-    template_id: uuid.UUID
+    template_id: uuid.UUID | None = None
     template_version: int | None = None
     channel_overrides: dict[str, str] | None = None
+    preview_revision: str | None = Field(default=None, max_length=64)
 
 
 class SkippedOut(BaseModel):
@@ -413,16 +677,17 @@ async def confirm_restock_batch(
     key = getattr(request.state, "idempotency_key", None)
     if not key:
         raise BadRequest("This endpoint requires an Idempotency-Key header.")
+    if not body.preview_revision:
+        raise BadRequest("Preview this batch before confirming it.")
 
+    await _lock_business(session, principal.business_id)
     event = await _event_or_404(session, principal.business_id, event_id)
-    template = await _template_or_404(session, principal.business_id, body.template_id)
+    if body.template_id is None:
+        template = await restock.template_for_preview(session, business_id=principal.business_id)
+    else:
+        template = await _template_or_404(session, principal.business_id, body.template_id)
     if body.template_version is not None and body.template_version != template.version:
         raise Conflict("The template changed after the preview. Preview again.")
-
-    overrides = body.channel_overrides or {}
-    unknown = set(overrides.values()) - CHANNELS
-    if unknown:
-        raise BadRequest(f"Unknown channel in channel_overrides: {', '.join(sorted(unknown))}.")
 
     try:
         batch_preview = await restock.preview(
@@ -430,10 +695,24 @@ async def confirm_restock_batch(
             business_id=principal.business_id,
             event=event,
             template=template,
-            channel_overrides=overrides,
+            channel_overrides=_validated_overrides(body.channel_overrides),
         )
     except restock.ReservationLanguageRejected as exc:
         raise BadRequest(str(exc)) from exc
+
+    if body.preview_revision != _preview_revision(event.id, template, batch_preview):
+        raise Conflict(
+            "The stock, message, or recipients changed. Preview again before confirming."
+        )
+    if batch_preview.stock_after <= 0:
+        raise Conflict("The variant is out of stock. Review current stock before confirming.")
+    if not batch_preview.eligible_count:
+        raise Conflict("This batch has no eligible recipients on a configured channel.")
+
+    if template.id is None:
+        template = await restock.set_template(
+            session, business_id=principal.business_id, body=template.body
+        )
 
     confirmation = await restock.confirm_batch(
         session,
@@ -444,6 +723,16 @@ async def confirm_restock_batch(
         approved_by_user_id=principal.user_id,
         idempotency_key=restock.batch_key(business_id=principal.business_id, request_key=key),
     )
+    if confirmation.queued:
+        batch_id = str(confirmation.batch.id)
+        await schedule(
+            session,
+            business_id=principal.business_id,
+            job_type=JobType.restock_batch_dispatch,
+            idempotency_key=f"restock:{batch_id}:0",
+            run_at=datetime.now(UTC),
+            payload={"business_id": str(principal.business_id), "batch_id": batch_id},
+        )
     await session.commit()
 
     return ConfirmOut(
@@ -461,6 +750,7 @@ async def confirm_restock_batch(
 class DeliveryItemOut(BaseModel):
     """One recipient's delivery state (RP-10)."""
 
+    id: str
     customer_id: str
     channel: str
     status: str
@@ -490,6 +780,7 @@ async def restock_delivery_history(
     return DeliveryHistoryOut(
         items=[
             DeliveryItemOut(
+                id=str(message.id),
                 customer_id=str(message.customer_id),
                 channel=message.channel,
                 status=message.status,

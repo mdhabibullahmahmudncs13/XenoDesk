@@ -65,14 +65,14 @@ async def run_job(session: AsyncSession, *, job: ScheduledJob) -> ScheduledJob:
     if handler is None:
         job.state = JobState.failed.value
         job.last_error = f"No handler registered for job type '{job.job_type}'."
-        await session.flush()
+        await session.commit()
         return job
 
     try:
-        await handler(session, job.payload or {})
+        async with session.begin_nested():
+            await handler(session, job.payload or {})
     except Exception as exc:  # noqa: BLE001 — a handler failure must not kill the worker
         logger.exception("Job %s (%s) failed", job.id, job.job_type)
-        await session.rollback()
         job = await fail(session, job=job, error=str(exc))
         await session.commit()
         return job
@@ -91,13 +91,15 @@ async def reap_stale_claims(session: AsyncSession, *, now: datetime | None = Non
     moment = now or datetime.now(UTC)
     cutoff = moment - timedelta(seconds=STALE_CLAIM_SECONDS)
     result = await session.execute(
-        select(ScheduledJob).where(
+        select(ScheduledJob)
+        .where(
             ScheduledJob.state == JobState.claimed.value,
             # The claim time, not the creation time: a job scheduled an hour ago and
             # claimed a second ago is not stale, and reaping it would let a second
             # worker run a handler the first one is still running.
             ScheduledJob.updated_at <= cutoff,
         )
+        .with_for_update(skip_locked=True)
     )
     stale = list(result.scalars().all())
     for job in stale:
@@ -120,17 +122,25 @@ async def run_due(business_id: uuid.UUID, *, limit: int = 20) -> dict[str, int]:
         await bind_tenant(session, str(business_id))
         try:
             jobs = await claim_due(session, business_id=business_id, limit=limit)
+            job_ids = [job.id for job in jobs]
             await session.commit()
         finally:
             await session.rollback()
             await clear_tenant(session)
             reset_tenant()
 
-    for job in jobs:
+    for job_id in job_ids:
         async with SessionLocal() as session:
             install_tenant_filter(session)
             await bind_tenant(session, str(business_id))
             try:
+                job = await session.scalar(
+                    select(ScheduledJob)
+                    .where(ScheduledJob.id == job_id, ScheduledJob.state == JobState.claimed.value)
+                    .with_for_update(skip_locked=True)
+                )
+                if job is None:
+                    continue
                 done = await run_job(session, job=job)
                 counts["done" if done.state == JobState.done.value else "failed"] += 1
             finally:

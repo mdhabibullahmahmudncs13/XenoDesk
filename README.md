@@ -50,11 +50,13 @@ PostgreSQL RLS.
 
 ### Customer Genome
 
-The whole Release 1 workflow is live at `/customer-genome`, not scaffolded:
+Customer Genome is available at `/customer-genome`.
 
 - **Repeat buyers** (`/customer-genome/repeat-buyers`) and **customer history**
   (`/customer-genome/history`) — derived lists and a chronological order timeline
-  with date and product filters; figures count qualifying orders only.
+  with date and product filters. Figures count qualifying orders only. Owners and
+  admins can preview and import a historical order CSV and export the filtered list.
+  Start from **Repeat buyers → Import orders → Download CSV template**.
 - **Returning-customer bubbles** — floated by the shell on every page; expanding one
   shows previous orders, spend and last purchase, plus mark-seen and dismiss.
 - **Restore Product** (`/customer-genome/restore-product`, `/waiting-lists`) — staff
@@ -70,6 +72,10 @@ The whole Release 1 workflow is live at `/customer-genome`, not scaffolded:
 
 ```http
 GET  /api/v1/customer-genome/repeat-buyers
+GET  /api/v1/customer-genome/repeat-buyers/export
+GET  /api/v1/customer-genome/data-status
+POST /api/v1/customer-genome/order-imports/preview
+POST /api/v1/customer-genome/order-imports/confirm
 GET  /api/v1/customers/{id}/history
 GET  /api/v1/customer-genome/customers?q=...
 GET  /api/v1/customer-genome/products
@@ -78,11 +84,18 @@ GET  /api/v1/customer-genome/restocks
 GET  /api/v1/customer-genome/restocks/{id}/notifications
 ```
 
-A restock event never sends anything by itself: detection records the event and
-notifies the owner, and only an owner-confirmed batch queues messages. Data reaches
-these screens only through the `source_sync` and `restock_detection` job handlers, so
-a fresh tenant correctly shows empty states until a sync runs. The source is still
-`StubSource` behind the `CustomerOrderSource` protocol until OD-01 is answered.
+A restock event records the event and notifies the owner. Owner confirmation queues
+messages. For a workspace without a live inventory feed, an owner or admin can use
+**Restore product → Manage variant stock**. Staff can record consent and add the
+customer to the waiting list. The owner can preview a subsequent restock event and
+approve delivery. Configure the restock SMTP transport in the backend environment
+to send approved email.
+
+Historical CSV import populates the customer and order mirror without
+scheduling reviews or sending customer messages. It accepts up to 500 orders per file
+and supports corrections with a newer `updated_at`. The scheduled source adapter is
+still `StubSource` pending [OD-01](docs/decisions/OD-01.md).
+[CSV import guide](docs/future%20implementation/customer-genome-csv-order-import.md)
 
 ## Quickstart
 
@@ -263,8 +276,9 @@ matching feature is enabled.
 
 ```bash
 cd backend
+pip install -e ".[dev,mcp]"
 ruff check xenovarients tests
-pytest tests/unit -q          # no services needed
+pytest tests/unit -q -m "not integration"  # no services needed
 pytest -q                     # full suite, needs Postgres + Redis
 
 cd ../frontend
@@ -282,7 +296,7 @@ superseded by a newer push:
 | Job | What it proves |
 | :--- | :--- |
 | Backend — lint and unit tests | `ruff` is clean and the fast suite passes with no services running |
-| Backend — integration tests | `pgvector/pgvector:pg16` and `redis:7-alpine` service containers; `alembic upgrade head` creates the schema and the `xenovarients_app` role, then all 326 tests run — RLS, tenant isolation, API round-trips — against a real database |
+| Backend — integration tests | `pgvector/pgvector:pg16` and `redis:7-alpine` service containers. `alembic upgrade head` creates the schema and app role, then the full backend suite runs against real services. |
 | Frontend — typecheck and build | `npm ci`, the production dependency audit, `tsc --noEmit` and `next build` |
 | Images — build and compose validation | both Dockerfiles build, and the production overlay passes `docker compose config` |
 
@@ -350,9 +364,8 @@ docs/              PRD, TRD, ERD, architecture, runbook and feature specs
   agreement behind the same `fetch_listings()` interface.
 - **No supplier cost, landed price, customs duty or certification.** The module says
   "not assessed" rather than estimating them.
-- **Customer Genome data is stub-backed until OD-01 is answered.** The screens and
-  APIs work, but the customer and order records they read come from `StubSource` via
-  the sync job, so a new tenant sees empty states rather than invented rows.
+- **Merchant order imports use CSV.** A live connector and scheduled merchant sync
+  depend on OD-01. Variant inventory comes from the inventory source.
 
 ## Documentation
 

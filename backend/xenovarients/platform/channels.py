@@ -16,6 +16,9 @@ WhatsApp account gets "WhatsApp is not configured" rather than a failed send.
 """
 
 import logging
+import smtplib
+import ssl
+from email.message import EmailMessage
 from typing import Any
 
 import httpx
@@ -100,6 +103,47 @@ class EmailAdapter:
             return SendResult(ok=False, error_code="provider_rejected", response=payload)
         provider_id = payload.get("id") or payload.get("message_id")
         return SendResult(ok=True, provider_message_id=str(provider_id), response=payload)
+
+
+class RestockEmailAdapter:
+    """SMTP transport for business-approved restock emails."""
+
+    channel = "email"
+
+    def eligibility(self) -> str | None:
+        settings = get_settings()
+        if not settings.restock_smtp_host or not settings.restock_email_from:
+            return "restock_smtp_not_configured"
+        if settings.restock_smtp_user and (
+            not settings.restock_smtp_starttls or not settings.restock_smtp_password
+        ):
+            return "restock_smtp_credentials_require_tls"
+        return None
+
+    def send(self, *, to_address: str, body: str, reference: str) -> SendResult:
+        reason = self.eligibility()
+        if reason:
+            return SendResult(ok=False, error_code=reason)
+        settings = get_settings()
+        sender = settings.restock_email_from or ""
+        try:
+            message = EmailMessage()
+            message["From"] = sender
+            message["To"] = to_address
+            message["Subject"] = "An item you requested is back in stock"
+            message["Message-ID"] = f"<{reference}@{sender.rsplit('@', 1)[-1]}>"
+            message.set_content(body)
+            with smtplib.SMTP(
+                settings.restock_smtp_host or "", settings.restock_smtp_port, timeout=10
+            ) as smtp:
+                if settings.restock_smtp_starttls:
+                    smtp.starttls(context=ssl.create_default_context())
+                if settings.restock_smtp_user:
+                    smtp.login(settings.restock_smtp_user, settings.restock_smtp_password or "")
+                smtp.send_message(message)
+        except (OSError, ValueError):
+            return SendResult(ok=False, error_code="restock_smtp_send_failed")
+        return SendResult(ok=True, provider_message_id=str(message["Message-ID"]))
 
 
 class SmsAdapter:
@@ -258,6 +302,11 @@ def build_adapters() -> dict[str, Any]:
         "messenger": MessengerAdapter(),
         "whatsapp": WhatsappAdapter(),
     }
+
+
+def restock_adapters() -> dict[str, Any]:
+    """Transports supported for owner-approved restocks in this deployment."""
+    return {"email": RestockEmailAdapter()}
 
 
 def parse_provider_error(payload: dict[str, Any]) -> str | None:

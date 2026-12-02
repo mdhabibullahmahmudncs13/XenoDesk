@@ -5,20 +5,22 @@ FROM python:3.13-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    XENOVARIENTS_CONFIG_DIR=/configs
 
 WORKDIR /app
 
 # The read-only MCP servers are installed too: they mount inside the API process.
 # Drop the extra (".[mcp]") if you do not want them.
-COPY pyproject.toml ./
-COPY xenovarients ./xenovarients
+COPY backend/pyproject.toml ./
+COPY backend/xenovarients ./xenovarients
+COPY configs /configs
 RUN python -m pip install ".[mcp]"
 
 # Alembic runs from /app so `alembic upgrade head` finds alembic.ini and its versions.
-COPY alembic.ini ./
-COPY alembic ./alembic
-COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY backend/alembic.ini ./
+COPY backend/alembic ./alembic
+COPY backend/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 RUN useradd --create-home --uid 10001 app \
     && chmod +x /usr/local/bin/docker-entrypoint.sh \

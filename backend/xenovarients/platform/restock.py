@@ -15,7 +15,6 @@ at send time, because consent can be withdrawn in between.
 
 import hashlib
 import uuid
-from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -30,22 +29,24 @@ from xenovarients.models.outbound import (
     MessageTemplate,
     OutboundMessage,
     OutboundPurpose,
+    OutboundStatus,
     SkipReason,
 )
-from xenovarients.models.platform import NotificationKind
+from xenovarients.models.platform import NotificationKind, ScheduledJob
 from xenovarients.models.restock import (
     BatchState,
     ProductInterest,
     RestockBatch,
     RestockEvent,
 )
-from xenovarients.models.tenancy import Business
-from xenovarients.platform import audit
+from xenovarients.models.tenancy import Business, BusinessMembership, Role
+from xenovarients.platform import audit, channels
 from xenovarients.platform.eligibility import EligibilityDecision, load_rules
 from xenovarients.platform.eligibility import check as check_eligibility
 from xenovarients.platform.notifications import notify
 from xenovarients.platform.outbound import enqueue, mark_skipped
-from xenovarients.platform.source import CustomerOrderSource
+from xenovarients.platform.source import CustomerOrderSource, SourceProduct
+from xenovarients.platform.sync import apply_inventory, read_inventory
 
 # Channel preference for a restock (RP-06): the two that reach anyone, then the two
 # that only work while a provider window is open.
@@ -160,6 +161,7 @@ async def waiting_list(
     product_id: uuid.UUID | None = None,
     variant_id: uuid.UUID | None = None,
     limit: int = 25,
+    offset: int = 0,
 ) -> tuple[list[WaitingGroup], bool]:
     """The waiting lists, grouped by product and variant, newest request first.
 
@@ -184,6 +186,7 @@ async def waiting_list(
         .where(*conditions)
         .group_by(ProductInterest.product_id, ProductInterest.variant_id)
         .order_by(func.max(ProductInterest.requested_at).desc(), ProductInterest.variant_id)
+        .offset(offset)
         .limit(capped + 1)
     )
     group_rows = list(groups_result.all())
@@ -261,6 +264,22 @@ async def add_interest(
     source: str = "staff",
 ) -> ProductInterest:
     """Record one "Add to waiting list" (RP-02). The caller validates the ids."""
+    existing = await session.scalar(
+        select(ProductInterest)
+        .where(
+            ProductInterest.business_id == business_id,
+            ProductInterest.variant_id == variant_id,
+            ProductInterest.customer_id == customer_id,
+        )
+        .order_by(ProductInterest.requested_at, ProductInterest.id)
+        .limit(1)
+    )
+    if existing is not None:
+        existing.contact_channel = contact_channel
+        existing.contact_value = contact_value
+        if quantity is not None:
+            existing.quantity = quantity
+        return existing
     row = ProductInterest(
         business_id=business_id,
         customer_id=customer_id,
@@ -294,7 +313,29 @@ async def detect_restocks(
     Run it before ``sync_inventory``, never after — the sync overwrites the state this
     comparison depends on.
     """
-    moment = fetched_at or datetime.now(UTC)
+    inventory = await read_inventory(source)
+    return await _detect_inventory(session, business_id, inventory, fetched_at or datetime.now(UTC))
+
+
+async def refresh_inventory(
+    session: AsyncSession, *, business_id: uuid.UUID, source: CustomerOrderSource
+) -> DetectionReport:
+    """Detect transitions and apply the same inventory observation atomically."""
+    await session.scalar(
+        select(Business.id).where(Business.id == business_id).with_for_update(key_share=True)
+    )
+    inventory = await read_inventory(source)
+    report = await _detect_inventory(session, business_id, inventory, datetime.now(UTC))
+    await apply_inventory(session, business_id=business_id, inventory=inventory)
+    return report
+
+
+async def _detect_inventory(
+    session: AsyncSession,
+    business_id: uuid.UUID,
+    inventory: list[SourceProduct],
+    moment: datetime,
+) -> DetectionReport:
     stored_result = await session.execute(
         select(ProductVariant).where(ProductVariant.business_id == business_id)
     )
@@ -305,54 +346,88 @@ async def detect_restocks(
     }
 
     transitions = events = notifications = 0
-    async for record in _inventory_pages(source):
-        for source_variant in getattr(record, "variants", ()):
+    for record in inventory:
+        for source_variant in record.variants:
             previous = stored.get(source_variant.source_variant_id)
-            if previous is None or previous.is_available or not source_variant.is_available:
+            if (
+                previous is None
+                or previous.is_available
+                or not source_variant.is_available
+                or source_variant.stock_on_hand <= 0
+            ):
                 continue
             transitions += 1
 
-            event = RestockEvent(
-                business_id=business_id,
-                product_id=previous.product_id,
-                variant_id=previous.id,
-                detected_at=moment,
-                stock_after=source_variant.stock_on_hand,
+            event, notified = await record_restock(
+                session,
+                variant=previous,
+                product_name=source_variant.product_name,
+                stock=source_variant.stock_on_hand,
+                moment=moment,
                 source="poll",
-                # One row per transition, not per poll: the timestamp is part of the
-                # key, so a re-run of the same poll hits the constraint and stays quiet.
                 source_ref=f"{source_variant.source_variant_id}@{moment.isoformat()}",
             )
-            try:
-                async with session.begin_nested():
-                    session.add(event)
-                    await session.flush()
-            except IntegrityError:
-                continue
-            events += 1
-
-            await notify(
-                session,
-                business_id=business_id,
-                kind=NotificationKind.restock,
-                title=f"{source_variant.product_name} — {source_variant.variant_name} is back",
-                body=f"{source_variant.stock_on_hand} in stock.",
-                payload={
-                    "restock_event_id": str(event.id),
-                    "product_id": str(previous.product_id),
-                    "variant_id": str(previous.id),
-                    "stock_after": source_variant.stock_on_hand,
-                },
-            )
-            event.notified_owner_at = moment
-            await session.flush()
-            notifications += 1
+            events += event is not None
+            notifications += notified
 
     return DetectionReport(
         transitions=transitions,
         events_created=events,
         notifications_created=notifications,
     )
+
+
+async def record_restock(
+    session: AsyncSession,
+    *,
+    variant: ProductVariant,
+    product_name: str,
+    stock: int,
+    moment: datetime,
+    source: str,
+    source_ref: str,
+) -> tuple[RestockEvent | None, int]:
+    event = RestockEvent(
+        business_id=variant.business_id,
+        product_id=variant.product_id,
+        variant_id=variant.id,
+        detected_at=moment,
+        stock_after=stock,
+        source=source,
+        source_ref=source_ref,
+    )
+    try:
+        async with session.begin_nested():
+            session.add(event)
+            await session.flush()
+    except IntegrityError:
+        return None, 0
+    owners = list(
+        await session.scalars(
+            select(BusinessMembership.user_id).where(
+                BusinessMembership.business_id == variant.business_id,
+                BusinessMembership.role == Role.owner,
+            )
+        )
+    )
+    for owner_id in owners:
+        await notify(
+            session,
+            business_id=variant.business_id,
+            user_id=owner_id,
+            kind=NotificationKind.restock,
+            title=f"{product_name} ? {variant.name} is back",
+            body=f"{stock} in stock.",
+            payload={
+                "restock_event_id": str(event.id),
+                "product_id": str(variant.product_id),
+                "variant_id": str(variant.id),
+                "stock_after": stock,
+            },
+        )
+    if owners:
+        event.notified_owner_at = moment
+    return event, len(owners)
 
 
 async def preview(
@@ -367,6 +442,9 @@ async def preview(
     """What confirming this event would send (RP-05…RP-07, RP-09). Nothing is written."""
     validate_template(template.body)
     active_rules = rules or load_rules()
+    provider_reasons = {
+        name: adapter.eligibility() for name, adapter in channels.restock_adapters().items()
+    }
 
     entries = await _entries_for_variant(
         session,
@@ -382,13 +460,18 @@ async def preview(
     links = await _identity_links(session, business_id=business_id)
 
     recipients: list[PreviewRecipient] = []
+    seen: set[uuid.UUID] = set()
     for entry in entries:
+        if entry.customer_id in seen:
+            continue
+        seen.add(entry.customer_id)
         channel, value, decision = _choose_channel(
             active_rules,
             entry=entry,
             permissions=permissions,
             links=links,
             overrides=channel_overrides or {},
+            provider_reasons=provider_reasons,
         )
         recipients.append(
             PreviewRecipient(
@@ -411,25 +494,31 @@ async def preview(
             )
         )
 
+    stock = await current_stock(session, event)
     eligible = sum(1 for recipient in recipients if recipient.eligible)
     warning = None
-    if event.stock_after < eligible:
+    if stock < eligible:
         # RP-09: the numbers, and no promise that any of it is reserved.
         warning = {
-            "stock_after": event.stock_after,
+            "stock_after": stock,
             "waiting_demand": eligible,
             "message": (
-                f"{event.stock_after} available for {eligible} customers waiting. "
-                "Stock is not reserved."
+                f"{stock} available for {eligible} customers waiting. Stock is not reserved."
             ),
         }
 
     return BatchPreview(
         recipients=tuple(recipients),
         waiting_count=len(recipients),
-        stock_after=event.stock_after,
+        stock_after=stock,
         stock_warning=warning,
     )
+
+
+async def current_stock(session: AsyncSession, event: RestockEvent) -> int:
+    variant = await session.get(ProductVariant, event.variant_id)
+    # Source modification times and event detection times use different clocks.
+    return variant.stock_on_hand if variant is not None and variant.is_available else 0
 
 
 async def confirm_batch(
@@ -473,9 +562,27 @@ async def confirm_batch(
             channel=recipient.channel,
         )
         existing = await session.scalar(
-            select(OutboundMessage.id).where(OutboundMessage.idempotency_key == key)
+            select(OutboundMessage).where(OutboundMessage.idempotency_key == key).with_for_update()
         )
         if existing is not None:
+            # Approval must be explicit to recover an old, unscheduled or skipped send.
+            if recipient.eligible and existing.attempt_count == 0:
+                original_job = await session.scalar(
+                    select(ScheduledJob.id).where(
+                        ScheduledJob.business_id == business_id,
+                        ScheduledJob.idempotency_key == f"restock:{existing.ref_id}:0",
+                    )
+                )
+                if existing.status == OutboundStatus.skipped or (
+                    existing.status == OutboundStatus.pending and original_job is None
+                ):
+                    existing.ref_id = batch.id
+                    existing.to_address = recipient.contact_value
+                    existing.body = recipient.body
+                    existing.status = OutboundStatus.pending
+                    existing.next_attempt_at = existing.skip_reason = existing.error_code = None
+                    queued += 1
+                    continue
             duplicates += 1
             skipped.append((recipient.customer_id, "duplicate"))
             continue
@@ -500,6 +607,8 @@ async def confirm_batch(
 
     batch.recipient_count = queued
     batch.skipped_count = len(skipped)
+    if not queued:
+        batch.state = BatchState.completed
     await audit.record(
         session,
         business_id=business_id,
@@ -611,6 +720,7 @@ def _choose_channel(
     permissions: dict[tuple[uuid.UUID, str], ContactPermission],
     links: dict[tuple[uuid.UUID, str], str],
     overrides: dict[str, str],
+    provider_reasons: dict[str, str | None],
 ) -> tuple[str, str | None, EligibilityDecision]:
     """The first channel this customer can actually be reached on.
 
@@ -621,6 +731,7 @@ def _choose_channel(
     candidates = (override,) if override in CHANNEL_ORDER else CHANNEL_ORDER
 
     first: tuple[str, str | None, EligibilityDecision] | None = None
+    unavailable: tuple[str, str | None, EligibilityDecision] | None = None
     for channel in candidates:
         permission = permissions.get((entry.customer_id, channel))
         value = _contact_value(entry, permission, links.get((entry.customer_id, channel)), channel)
@@ -637,10 +748,18 @@ def _choose_channel(
             has_approved_template=False,
         )
         if decision.eligible:
-            return channel, value, decision
+            provider_reason = provider_reasons.get(channel, "channel_provider_not_configured")
+            if provider_reason is None:
+                return channel, value, decision
+            if unavailable is None:
+                unavailable = (
+                    channel, value, EligibilityDecision(eligible=False, reason=provider_reason)
+                )
         if first is None:
             first = (channel, value, decision)
 
+    if unavailable is not None:
+        return unavailable
     if first is not None:
         return first
     return "email", None, EligibilityDecision(eligible=False, reason="channel_not_enabled")
@@ -648,7 +767,7 @@ def _choose_channel(
 
 def _has_consent(permission: ContactPermission | None) -> bool:
     """A permission row counts only when it covers the restock purpose."""
-    if permission is None:
+    if permission is None or not permission.eligible:
         return False
     purposes = permission.purposes or []
     return not purposes or OutboundPurpose.restock.value in purposes
@@ -686,7 +805,7 @@ async def _entries_for_variant(
             ProductInterest.product_id == product_id,
             ProductInterest.variant_id == variant_id,
         )
-        .order_by(ProductInterest.requested_at)
+        .order_by(ProductInterest.requested_at, ProductInterest.id)
     )
     return [
         WaitingEntry(
@@ -744,6 +863,7 @@ async def restock_events(
     business_id: uuid.UUID,
     limit: int = 25,
     product_id: uuid.UUID | None = None,
+    event_id: uuid.UUID | None = None,
 ) -> list[RestockEventSummary]:
     """The detected restocks, newest first, with their waiting demand.
 
@@ -753,6 +873,8 @@ async def restock_events(
     conditions = [RestockEvent.business_id == business_id]
     if product_id is not None:
         conditions.append(RestockEvent.product_id == product_id)
+    if event_id is not None:
+        conditions.append(RestockEvent.id == event_id)
 
     rows = (
         await session.execute(
@@ -862,9 +984,7 @@ async def set_template(
     return row
 
 
-async def template_for_preview(
-    session: AsyncSession, *, business_id: uuid.UUID
-) -> MessageTemplate:
+async def template_for_preview(session: AsyncSession, *, business_id: uuid.UUID) -> MessageTemplate:
     """The template a preview renders with, without writing anything.
 
     When no template has been saved, a transient row carrying the default body is
@@ -882,15 +1002,3 @@ async def template_for_preview(
         version=1,
         is_active=True,
     )
-
-
-async def _inventory_pages(source: CustomerOrderSource) -> AsyncIterator[Any]:
-    """Follow the source's inventory cursors to the end."""
-    cursor: str | None = None
-    while True:
-        page = await source.fetch_inventory(cursor)
-        for record in page.records:
-            yield record
-        cursor = page.next_cursor
-        if not cursor:
-            return

@@ -1,0 +1,15 @@
+**
+!backend/
+!backend/pyproject.toml
+!backend/alembic.ini
+!backend/docker-entrypoint.sh
+!backend/alembic/
+!backend/alembic/**
+!backend/xenovarients/
+!backend/xenovarients/**
+!configs/
+!configs/*.json
+**/__pycache__/
+**/*.pyc
+**/.env
+**/.env.*

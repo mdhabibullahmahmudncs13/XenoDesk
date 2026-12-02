@@ -8,21 +8,32 @@ type is one function — the registry in ``runner.py`` finds it by name.
 requests.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from xenovarients.jobs.runner import register
+from xenovarients.models.outbound import (
+    OutboundMessage,
+    OutboundPurpose,
+    OutboundStatus,
+    SkipReason,
+)
 from xenovarients.models.platform import JobType
+from xenovarients.models.restock import BatchState, RestockBatch, RestockEvent
+from xenovarients.platform import channels
 from xenovarients.platform.channels import build_adapters
+from xenovarients.platform.eligibility import load_rules
 from xenovarients.platform.inbound_processing import process_pending_events
 from xenovarients.platform.outbound import dispatch_batch
-from xenovarients.platform.restock import detect_restocks
+from xenovarients.platform.restock import current_stock, refresh_inventory
 from xenovarients.platform.reviews import process_review_request
+from xenovarients.platform.scheduler import schedule
 from xenovarients.platform.source import StubSource
-from xenovarients.platform.sync import sync_customers, sync_inventory, sync_orders
+from xenovarients.platform.sync import sync_customers, sync_orders
 
 
 @register("retry_delivery")
@@ -40,11 +51,99 @@ async def retry_delivery(session: AsyncSession, payload: dict[str, Any]) -> None
     wanted: list[str] = payload.get("channels") or list(adapters)
 
     redis = _redis()
-    for channel in wanted:
-        adapter = adapters.get(channel)
-        if adapter is None:
-            continue
-        await dispatch_batch(session, business_id=business_id, adapter=adapter, redis=redis)
+    try:
+        for channel in wanted:
+            adapter = adapters.get(channel)
+            if adapter is None:
+                continue
+            await dispatch_batch(
+                session,
+                business_id=business_id,
+                adapter=adapter,
+                rules=load_rules(),
+                redis=redis,
+                exclude_restock=True,
+            )
+    finally:
+        if redis is not None:
+            await redis.aclose()
+
+
+@register(JobType.restock_batch_dispatch.value)
+async def dispatch_restock_batch(session: AsyncSession, payload: dict[str, Any]) -> None:
+    business_id = UUID(payload["business_id"])
+    batch_id = UUID(payload["batch_id"])
+    batch = await session.scalar(
+        select(RestockBatch)
+        .where(RestockBatch.id == batch_id, RestockBatch.business_id == business_id)
+        .with_for_update()
+    )
+    if batch is None or batch.state in (BatchState.cancelled, BatchState.completed):
+        return
+    pending = (
+        OutboundMessage.business_id == business_id,
+        OutboundMessage.ref_id == batch_id,
+        OutboundMessage.purpose == OutboundPurpose.restock,
+        OutboundMessage.status == OutboundStatus.pending,
+    )
+    event = await session.get(RestockEvent, batch.restock_event_id)
+    if event is None or await current_stock(session, event) <= 0:
+        await session.execute(
+            update(OutboundMessage)
+            .where(*pending)
+            .values(
+                status=OutboundStatus.skipped,
+                error_code="stock_unavailable",
+                skip_reason=SkipReason.channel_ineligible,
+                next_attempt_at=None,
+            )
+        )
+        batch.state = BatchState.completed
+        return
+    batch.state = BatchState.sending
+    rules = load_rules()
+    redis = _redis()
+    try:
+        adapters = channels.restock_adapters()
+        await session.execute(
+            update(OutboundMessage)
+            .where(*pending, OutboundMessage.channel.not_in(adapters))
+            .values(
+                status=OutboundStatus.skipped,
+                error_code="channel_provider_not_configured",
+                skip_reason=SkipReason.channel_ineligible,
+                next_attempt_at=None,
+            )
+        )
+        for adapter in adapters.values():
+            await dispatch_batch(
+                session,
+                business_id=business_id,
+                adapter=adapter,
+                rules=rules,
+                redis=redis,
+                restock_batch_id=batch_id,
+            )
+    finally:
+        if redis is not None:
+            await redis.aclose()
+
+    now = datetime.now(UTC)
+    next_attempt = await session.scalar(
+        select(func.min(func.coalesce(OutboundMessage.next_attempt_at, now))).where(*pending)
+    )
+    if next_attempt is None:
+        batch.state = BatchState.completed
+        return
+    sequence = int(payload.get("sequence", 0)) + 1
+    await schedule(
+        session,
+        business_id=business_id,
+        job_type=JobType.restock_batch_dispatch,
+        run_at=max(now, next_attempt),
+        idempotency_key=f"restock:{batch_id}:{sequence}",
+        payload={**payload, "sequence": sequence},
+    )
 
 
 def _redis() -> Any:
@@ -91,7 +190,7 @@ async def source_sync(session: AsyncSession, payload: dict[str, Any]) -> None:
     updated_since = _as_datetime(payload.get("updated_since"))
     source = StubSource()
 
-    await sync_inventory(session, business_id=business_id, source=source)
+    await refresh_inventory(session, business_id=business_id, source=source)
     await sync_customers(
         session, business_id=business_id, source=source, updated_since=updated_since
     )
@@ -113,9 +212,7 @@ def _as_datetime(value: Any) -> datetime | None:
 async def restock_detection(session: AsyncSession, payload: dict[str, Any]) -> None:
     """Poll the inventory source for a restock and refresh the mirror (RP-04).
 
-    Detection runs *first*, against the state the platform last saw: ``sync_inventory``
-    overwrites that state, and after it runs the unavailable → available transition is
-    no longer visible.
+    Detection and the mirror update consume the same inventory observation.
 
     The job writes ``restock_events`` and an owner notification only. It has no route
     to the outbound gateway; a batch goes out when an owner confirms one.
@@ -125,8 +222,7 @@ async def restock_detection(session: AsyncSession, payload: dict[str, Any]) -> N
         raise ValueError("restock_detection needs a business_id in its payload.")
 
     source = StubSource()
-    await detect_restocks(session, business_id=business_id, source=source)
-    await sync_inventory(session, business_id=business_id, source=source)
+    await refresh_inventory(session, business_id=business_id, source=source)
 
 
 @register("process_inbound")
@@ -155,4 +251,3 @@ async def process_inbound(session: AsyncSession, payload: dict[str, Any]) -> Non
 # ``inventory_poll`` is the polling loop for restock detection; ``restock_batch_dispatch``
 # drains the outbound rows a confirmed batch queued, channel by channel.
 register(JobType.inventory_poll.value)(restock_detection)
-register(JobType.restock_batch_dispatch.value)(retry_delivery)

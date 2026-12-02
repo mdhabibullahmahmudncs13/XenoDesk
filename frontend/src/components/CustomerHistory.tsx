@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { FormEvent, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { fetchApi } from "../lib/api";
@@ -34,48 +34,137 @@ type CustomerHistoryResponse = {
   currency: string;
   last_purchase_at: string | null;
   data_as_of: string;
+  timezone: string;
   items: HistoryEntry[];
   next_cursor: string | null;
   has_more: boolean;
 };
 
-function HistoryView() {
-  const customerId = useSearchParams().get("customer_id");
-  const [history, setHistory] = useState<CustomerHistoryResponse | null>(null);
-  const [since, setSince] = useState("");
-  const [until, setUntil] = useState("");
-  const [loading, setLoading] = useState(Boolean(customerId));
+function IdentityLinkForm({ endpoint }: { endpoint: string }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    setBusy(true);
+    setMessage("");
+    setError("");
+    try {
+      await fetchApi(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          channel: fields.get("channel"),
+          channel_user_id: String(fields.get("channel_user_id") ?? "").trim(),
+        }),
+      });
+      form.reset();
+      setMessage("Customer identity linked.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to link this identity.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section id="link-identity" className="data-card cg-stack" aria-labelledby="link-identity-title">
+      <h2 id="link-identity-title">Link customer identity</h2>
+      <p className="muted">Use a channel identifier you have confirmed belongs to this customer.</p>
+      <form className="cg-form-actions" method="post" action={endpoint} onSubmit={submit}
+        aria-labelledby="link-identity-title" aria-busy={busy}>
+        <div className="cg-field">
+          <label htmlFor="identity-channel">Channel</label>
+          <select id="identity-channel" name="channel">
+            <option value="messenger">Messenger</option><option value="whatsapp">WhatsApp</option>
+            <option value="sms">SMS</option><option value="email">Email</option>
+          </select>
+        </div>
+        <label className="cg-field" htmlFor="identity-id">Channel user ID
+          <input id="identity-id" name="channel_user_id" required maxLength={255} spellCheck={false} />
+        </label>
+        <button type="submit" className="primary-action" disabled={busy}>
+          {busy ? "Linking…" : "Confirm identity link"}
+        </button>
+      </form>
+      <p role="status">{message}</p>
+      {error && <p role="alert">{error}</p>}
+    </section>
+  );
+}
+
+function HistoryView() {
+  const params = useSearchParams();
+  const customerId = params.get("customer_id");
+  const endpoint = customerId ? "/api/v1/customers/" + encodeURIComponent(customerId) : "";
+  const [history, setHistory] = useState<CustomerHistoryResponse | null>(null);
+  const [products, setProducts] = useState<{ id: string; name: string }[]>([]);
+  const [productError, setProductError] = useState(false);
+  const [filters, setFilters] = useState("");
+  const [loading, setLoading] = useState(Boolean(customerId));
+  const [error, setError] = useState("");
+  const request = useRef<AbortController | null>(null);
+
   const load = useCallback(
-    async (extra: string) => {
-      if (!customerId) return;
+    async (filterQuery: string, cursor?: string) => {
+      if (!endpoint) return;
+      request.current?.abort();
+      const controller = new AbortController();
+      request.current = controller;
       setLoading(true);
       setError("");
+      const query = new URLSearchParams(filterQuery);
+      query.set("limit", "50");
+      if (cursor) query.set("cursor", cursor);
       try {
         const data = await fetchApi<CustomerHistoryResponse>(
-          `/api/v1/customers/${encodeURIComponent(customerId)}/history?limit=50${extra}`,
+          endpoint + "/history?" + query, { signal: controller.signal },
         );
-        setHistory(data);
+        if (controller.signal.aborted) return;
+        setHistory((current) => cursor && current
+          ? { ...data, items: [...current.items, ...data.items] }
+          : data);
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Unable to load this history.");
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : "Unable to load this history.");
+        }
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     },
-    [customerId],
+    [endpoint],
   );
 
   useEffect(() => {
+    setHistory(null);
+    setFilters("");
     void load("");
+    return () => request.current?.abort();
   }, [load]);
 
-  function applyFilters() {
-    const params = new URLSearchParams();
-    if (since) params.set("since", new Date(`${since}T00:00:00`).toISOString());
-    if (until) params.set("until", new Date(`${until}T23:59:59`).toISOString());
-    const extra = params.toString();
-    void load(extra ? `&${extra}` : "");
+  useEffect(() => {
+    if (!endpoint) return;
+    const controller = new AbortController();
+    setProducts([]);
+    setProductError(false);
+    void fetchApi<typeof products>(endpoint + "/history/products", { signal: controller.signal })
+      .then((items) => { if (!controller.signal.aborted) setProducts(items); })
+      .catch(() => { if (!controller.signal.aborted) setProductError(true); });
+    return () => controller.abort();
+  }, [endpoint]);
+
+  function applyFilters(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const query = new URLSearchParams();
+    for (const [key, value] of new FormData(event.currentTarget)) {
+      if (typeof value === "string" && value) query.set(key, value);
+    }
+    setFilters(query.toString());
+    void load(query.toString());
   }
 
   if (!customerId) {
@@ -107,7 +196,7 @@ function HistoryView() {
         <div>
           <p className="eyebrow">CUSTOMER GENOME</p>
           <h1 id="screen-title">{history?.name ?? "Customer history"}</h1>
-          <p className="muted">Every order in the timeline; totals count qualifying orders only.</p>
+          <p className="muted">The timeline shows every order. Totals count qualifying orders only.</p>
         </div>
         <div className="dashboard-heading-actions">
           <Link
@@ -137,6 +226,9 @@ function HistoryView() {
         </div>
       ) : history ? (
         <>
+          {params.get("link_identity") === "1" && history.customer_id === customerId && (
+            <IdentityLinkForm key={customerId} endpoint={endpoint + "/link-identity"} />
+          )}
           <div className="cg-figures">
             <div className="cg-figure">
               <span className="muted">Qualifying orders</span>
@@ -148,33 +240,36 @@ function HistoryView() {
             </div>
             <div className="cg-figure">
               <span className="muted">Last purchase</span>
-              <strong>{formatDate(history.last_purchase_at)}</strong>
+              <strong>{formatDate(history.last_purchase_at, history.timezone)}</strong>
             </div>
             <div className="cg-figure">
               <span className="muted">Data as of</span>
-              <strong>{formatDateTime(history.data_as_of)}</strong>
+              <strong>{formatDateTime(history.data_as_of, history.timezone)}</strong>
             </div>
           </div>
 
-          <form
-            className="cg-toolbar"
-            onSubmit={(event) => {
-              event.preventDefault();
-              applyFilters();
-            }}
-          >
+          <form key={customerId} className="cg-toolbar" method="get" action="/customer-genome/history"
+            aria-label="Filter order history" onSubmit={applyFilters}>
             <label className="cg-field">
               <span>From</span>
-              <input type="date" value={since} onChange={(event) => setSince(event.target.value)} />
+              <input type="date" name="from_date" />
             </label>
             <label className="cg-field">
               <span>To</span>
-              <input type="date" value={until} onChange={(event) => setUntil(event.target.value)} />
+              <input type="date" name="to_date" />
             </label>
+            <div className="cg-field">
+              <label htmlFor="history-product">Product</label>
+              <select id="history-product" name="product_id" disabled={productError}>
+                <option value="">All products</option>
+                {products.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
+              </select>
+            </div>
             <button className="secondary-action" type="submit">
               Apply
             </button>
           </form>
+          {productError && <p role="status" className="cg-note">Product filters are unavailable.</p>}
 
           {history.items.length === 0 ? (
             <div className="state-card empty" role="status">
@@ -187,7 +282,7 @@ function HistoryView() {
                 <li key={entry.id} className="cg-order">
                   <div className="cg-order-head">
                     <div>
-                      <strong>{formatDate(entry.ordered_at)}</strong>
+                      <strong>{formatDate(entry.ordered_at, history.timezone)}</strong>
                       <span className="muted">
                         {" "}
                         · order {entry.source_order_id}
@@ -200,7 +295,7 @@ function HistoryView() {
                       <span className="cg-status">{entry.status}</span>
                     </div>
                   </div>
-                  <table className="cg-items">
+                  {entry.items.length ? <table className="cg-items">
                     <thead>
                       <tr>
                         <th scope="col">Product</th>
@@ -217,7 +312,7 @@ function HistoryView() {
                         </tr>
                       ))}
                     </tbody>
-                  </table>
+                  </table> : <p className="muted">Line items unavailable for this order.</p>}
                   <p className="cg-order-total">
                     Total {formatMoney(entry.total_amount, entry.currency)}
                     {Number(entry.refund_amount) > 0 &&
@@ -226,6 +321,14 @@ function HistoryView() {
                 </li>
               ))}
             </ol>
+          )}
+          {history.has_more && history.next_cursor && (
+            <div className="cg-more">
+              <button type="button" className="secondary-action" disabled={loading}
+                onClick={() => void load(filters, history.next_cursor ?? undefined)}>
+                {loading ? "Loading…" : "Load more orders"}
+              </button>
+            </div>
           )}
         </>
       ) : null}

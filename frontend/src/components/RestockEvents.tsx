@@ -21,6 +21,7 @@ export function RestockEvents() {
   const [events, setEvents] = useState<RestockEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [canManageStock, setCanManageStock] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -39,6 +40,9 @@ export function RestockEvents() {
 
   useEffect(() => {
     void load();
+    fetchApi<{ role: string }>("/api/v1/auth/me")
+      .then(({ role }) => setCanManageStock(role === "owner" || role === "admin"))
+      .catch(() => setCanManageStock(false));
   }, [load]);
 
   return (
@@ -48,25 +52,28 @@ export function RestockEvents() {
           <p className="eyebrow">CUSTOMER GENOME</p>
           <h1 id="screen-title">Restock events</h1>
           <p className="muted">
-            A product moving from out of stock to available. Detecting one notifies the owner
-            and sends nothing.
+            When a variant comes back in stock, the owner gets an alert and can review a notification batch.
           </p>
         </div>
         <div className="dashboard-heading-actions">
           <Link className="secondary-action" href="/customer-genome/product-interests">
             Waiting lists
           </Link>
+          {canManageStock && (
+            <Link className="secondary-action" href="/customer-genome/product-interests?manage_stock=1#manage-variant-stock">
+              Manage variant stock
+            </Link>
+          )}
         </div>
       </div>
 
-      {error && (
+      {error ? (
         <div className="state-card error" role="alert">
           <strong>Unable to load restock events</strong>
           <p>{error}</p>
+          <button className="secondary-action" type="button" onClick={() => void load()}>Try again</button>
         </div>
-      )}
-
-      {loading ? (
+      ) : loading ? (
         <div className="state-card skeleton" aria-label="Loading">
           <div />
           <div />
@@ -75,13 +82,14 @@ export function RestockEvents() {
       ) : events.length === 0 ? (
         <div className="state-card empty" role="status">
           <strong>No restocks detected</strong>
-          <p>Events appear when inventory sync sees a variant become available again.</p>
+          <p>Events appear when an existing out-of-stock variant becomes available.</p>
+          {canManageStock && <p>For manual inventory, save the variant at zero first, then update its available quantity.</p>}
         </div>
       ) : (
-        <div className="data-card table-wrap">
+        <div className="data-card table-wrap" role="region" aria-labelledby="restock-table-heading" tabIndex={0}>
           <div className="card-header">
-            <strong>Detected restocks</strong>
-            <span className="chip">{events.length} events</span>
+            <strong id="restock-table-heading">Detected restocks</strong>
+            <span className="chip">{events.length === 100 ? "Latest 100 events" : `${events.length} events`}</span>
           </div>
           <table>
             <thead>
@@ -89,7 +97,7 @@ export function RestockEvents() {
                 <th scope="col">Product</th>
                 <th scope="col">Variant</th>
                 <th scope="col">Detected</th>
-                <th scope="col">Stock</th>
+                <th scope="col">Stock at detection</th>
                 <th scope="col">Waiting</th>
                 <th scope="col">Batch</th>
                 <th scope="col">Action</th>
@@ -109,17 +117,14 @@ export function RestockEvents() {
                         Confirmed {formatDateTime(event.last_batch_at)}
                       </span>
                     ) : (
-                      <span className="unavailable-chip">Not sent</span>
+                      <span className="unavailable-chip">Awaiting approval</span>
                     )}
                   </td>
                   <td>
-                    {event.waiting_count > 0 ? (
-                      <Link className="cg-link" href={event.preview_url}>
-                        Preview batch
-                      </Link>
-                    ) : (
-                      <span className="muted">No one waiting</span>
-                    )}
+                    <Link className="cg-link" href={event.preview_url}
+                      aria-label={`Open event for ${event.product_name}, ${event.variant_name}, ${formatDateTime(event.detected_at)}`}>
+                      Open event
+                    </Link>
                   </td>
                 </tr>
               ))}

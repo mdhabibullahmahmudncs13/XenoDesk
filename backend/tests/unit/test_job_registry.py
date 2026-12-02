@@ -19,4 +19,4 @@ def test_every_job_type_has_a_handler(job_type: str) -> None:
 def test_the_scheduler_aliases_share_one_implementation() -> None:
     """The aliases exist so the enum's own names work; they are not second copies."""
     assert handlers()[JobType.inventory_poll.value] is handlers()["restock_detection"]
-    assert handlers()[JobType.restock_batch_dispatch.value] is handlers()["retry_delivery"]
+    assert handlers()[JobType.restock_batch_dispatch.value] is not handlers()["retry_delivery"]

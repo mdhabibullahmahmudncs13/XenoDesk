@@ -41,7 +41,9 @@ export function Dashboard() {
     setError("");
     Promise.all([
       fetchApi<SourcingSummary>("/api/v1/sourcing/dashboard"),
-      fetchApi<PageItems>("/api/v1/customer-genome/repeat-buyers?limit=100"),
+      fetchApi<{ summary: { total: number } }>(
+        "/api/v1/customer-genome/repeat-buyers?limit=1&include_summary=true",
+      ),
       fetchApi<PageItems>("/api/v1/customer-genome/product-interests?limit=100"),
       fetchApi<PageItems>("/api/v1/creator-commerce/reviews/library?limit=100"),
       fetchApi<{ count: number }>("/api/v1/notifications/unread-count"),
@@ -49,7 +51,7 @@ export function Dashboard() {
       .then(([sourcingData, buyers, waiting, reviewItems, unread]) => {
         if (!active) return;
         setSourcing(sourcingData);
-        setRepeatBuyers(buyers.items?.length ?? 0);
+        setRepeatBuyers(buyers.summary.total);
         setWaitingLists(waiting.items?.length ?? 0);
         setReviews(reviewItems.items?.length ?? 0);
         setNotifications(unread.count);
