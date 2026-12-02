@@ -40,6 +40,17 @@ type CartListing = {
   shipping_estimate: string | null;
 };
 
+type ResolvedListing = {
+  listing_id: string;
+  marketplace: string | null;
+  title: string | null;
+  unit_price: number | string | null;
+  currency: string | null;
+  shipping_estimate: string | null;
+  source: string;
+  note: string | null;
+};
+
 type Quality = { score: number; label: string; reasons?: string[] };
 
 type MarketPanel = { available: boolean; reason?: string; quality: Quality };
@@ -207,8 +218,18 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
   const [importCurrency, setImportCurrency] = useState("USD");
   const [importShipping, setImportShipping] = useState("");
   const [importFeedback, setImportFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [importResolveStatus, setImportResolveStatus] = useState("");
+  const [isResolvingListing, setIsResolvingListing] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const resolveAbortRef = useRef<AbortController | null>(null);
+  const lastResolvedRef = useRef("");
+  const editedFieldsRef = useRef({
+    title: false,
+    price: false,
+    currency: false,
+    shipping: false,
+  });
 
   useEffect(() => {
     if (view === "onboarding") {
@@ -276,6 +297,107 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
     }
   }
 
+  async function resolveListingDetails(rawQuery: string, marketplace: string) {
+    const trimmed = rawQuery.trim();
+    if (!trimmed) {
+      resolveAbortRef.current?.abort();
+      setIsResolvingListing(false);
+      setImportResolveStatus("");
+      lastResolvedRef.current = "";
+      return;
+    }
+
+    const requestKey = `${marketplace}::${trimmed}`;
+    if (lastResolvedRef.current === requestKey) return;
+
+    resolveAbortRef.current?.abort();
+    const controller = new AbortController();
+    resolveAbortRef.current = controller;
+    setIsResolvingListing(true);
+    setImportResolveStatus("Looking up listing details…");
+
+    try {
+      const resolved = await fetchApi<ResolvedListing>("/api/v1/sourcing/listings/resolve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({ query: trimmed, marketplace }),
+      });
+      if (controller.signal.aborted) return;
+
+      const effectiveMarketplace = resolved.marketplace ?? marketplace;
+      lastResolvedRef.current = `${effectiveMarketplace}::${trimmed}`;
+
+      if (resolved.marketplace) {
+        setImportMarketplace(resolved.marketplace);
+      }
+      if (resolved.title) {
+        const nextTitle = resolved.title;
+        setImportTitle((prev) =>
+          !editedFieldsRef.current.title || !prev.trim() ? nextTitle : prev,
+        );
+      }
+      if (resolved.unit_price !== null && resolved.unit_price !== undefined) {
+        const nextPrice = String(resolved.unit_price);
+        setImportPrice((prev) =>
+          !editedFieldsRef.current.price || !prev.trim() ? nextPrice : prev,
+        );
+      }
+      if (resolved.currency) {
+        const nextCurrency = resolved.currency;
+        setImportCurrency((prev) =>
+          !editedFieldsRef.current.currency ? nextCurrency : prev,
+        );
+      }
+      if (resolved.shipping_estimate) {
+        const nextShipping = resolved.shipping_estimate;
+        setImportShipping((prev) =>
+          !editedFieldsRef.current.shipping || !prev.trim() ? nextShipping : prev,
+        );
+      }
+
+      if (resolved.source === "cart") {
+        setImportResolveStatus("Loaded saved details from your sourcing cart.");
+      } else if (resolved.source === "page" && resolved.unit_price !== null) {
+        setImportResolveStatus(
+          `Auto-filled details from ${resolved.marketplace ?? "listing"}.`,
+        );
+      } else if (resolved.note) {
+        setImportResolveStatus(resolved.note);
+      } else {
+        setImportResolveStatus("");
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (!controller.signal.aborted) {
+        setImportResolveStatus("");
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setIsResolvingListing(false);
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (view !== "products") return;
+    const trimmed = importListingUrl.trim();
+    if (!trimmed) {
+      resolveAbortRef.current?.abort();
+      setIsResolvingListing(false);
+      setImportResolveStatus("");
+      lastResolvedRef.current = "";
+      return;
+    }
+    const looksLikeUrl = trimmed.startsWith("http") || trimmed.includes(".");
+    if (!looksLikeUrl && trimmed.length < 3) return;
+
+    const timer = window.setTimeout(() => {
+      void resolveListingDetails(trimmed, importMarketplace);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [view, importListingUrl, importMarketplace]);
+
   async function handleImportListing(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setImportFeedback(null);
@@ -324,6 +446,14 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
       setImportPrice("");
       setImportListingUrl("");
       setImportShipping("");
+      setImportResolveStatus("");
+      lastResolvedRef.current = "";
+      editedFieldsRef.current = {
+        title: false,
+        price: false,
+        currency: false,
+        shipping: false,
+      };
       await refreshCart();
     } catch (err) {
       setImportFeedback({
@@ -1107,7 +1237,7 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
             </div>
           )}
 
-          <form onSubmit={handleImportListing}>
+          <form onSubmit={handleImportListing} aria-labelledby="importer-title">
             <fieldset className="importer-fieldset">
               <legend>Listing Details</legend>
               <div className="importer-grid">
@@ -1115,6 +1245,7 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
                   <label htmlFor="import-marketplace">Marketplace <span aria-hidden="true">*</span></label>
                   <select
                     id="import-marketplace"
+                    name="marketplace"
                     value={importMarketplace}
                     onChange={(e) => setImportMarketplace(e.target.value)}
                   >
@@ -1132,25 +1263,40 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
                   <label htmlFor="import-url">Listing URL or ID</label>
                   <input
                     id="import-url"
+                    name="listing_url"
                     type="text"
                     value={importListingUrl}
                     placeholder="https://... or item ID"
                     autoCorrect="off"
                     autoCapitalize="none"
                     spellCheck={false}
+                    aria-describedby={importResolveStatus ? "import-url-status" : undefined}
                     onChange={(e) => setImportListingUrl(e.target.value)}
+                    onBlur={(e) => {
+                      const trimmed = e.target.value.trim();
+                      if (trimmed) void resolveListingDetails(trimmed, importMarketplace);
+                    }}
                   />
+                  {importResolveStatus && (
+                    <span id="import-url-status" role="status" aria-live="polite">
+                      {isResolvingListing ? "Looking up listing details…" : importResolveStatus}
+                    </span>
+                  )}
                 </div>
 
                 <div className="importer-field importer-full">
                   <label htmlFor="import-title">Product Title <span aria-hidden="true">*</span></label>
                   <input
                     id="import-title"
+                    name="title"
                     type="text"
                     required
                     value={importTitle}
                     placeholder="e.g. Wireless Noise-Cancelling Earbuds (White)"
-                    onChange={(e) => setImportTitle(e.target.value)}
+                    onChange={(e) => {
+                      editedFieldsRef.current.title = e.target.value.trim().length > 0;
+                      setImportTitle(e.target.value);
+                    }}
                   />
                 </div>
 
@@ -1159,18 +1305,26 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
                   <div className="currency-input-group">
                     <input
                       id="import-price"
+                      name="unit_price"
                       type="number"
                       step="0.01"
                       min="0.01"
                       required
                       placeholder="0.00"
                       value={importPrice}
-                      onChange={(e) => setImportPrice(e.target.value)}
+                      onChange={(e) => {
+                        editedFieldsRef.current.price = e.target.value.trim().length > 0;
+                        setImportPrice(e.target.value);
+                      }}
                     />
                     <select
                       id="import-currency"
+                      name="currency"
                       value={importCurrency}
-                      onChange={(e) => setImportCurrency(e.target.value)}
+                      onChange={(e) => {
+                        editedFieldsRef.current.currency = true;
+                        setImportCurrency(e.target.value);
+                      }}
                       aria-label="Currency"
                     >
                       <option value="USD">USD ($)</option>
@@ -1189,10 +1343,14 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
                   <label htmlFor="import-shipping">Estimated Shipping & Delivery</label>
                   <input
                     id="import-shipping"
+                    name="shipping_estimate"
                     type="text"
                     value={importShipping}
                     placeholder="e.g. Air Cargo 7-10 days (৳850/kg) or Sea 30 days"
-                    onChange={(e) => setImportShipping(e.target.value)}
+                    onChange={(e) => {
+                      editedFieldsRef.current.shipping = e.target.value.trim().length > 0;
+                      setImportShipping(e.target.value);
+                    }}
                   />
                 </div>
               </div>

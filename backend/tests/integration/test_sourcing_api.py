@@ -112,3 +112,51 @@ async def test_sourcing_profile_and_cart(client: AsyncClient, users_and_membersh
     assert dashboard.status_code == 200, dashboard.text
     assert dashboard.json()["tracked_product_count"] == 1
     assert dashboard.json()["cart_count"] == 1
+
+    # Resolving an existing cart listing returns its saved details immediately.
+    resolved_cart = await client.post(
+        "/api/v1/sourcing/listings/resolve",
+        headers=headers,
+        json={"query": "listing-001", "marketplace": "DHgate"},
+    )
+    assert resolved_cart.status_code == 200, resolved_cart.text
+    payload = resolved_cart.json()
+    assert payload["source"] == "cart"
+    assert payload["marketplace"] == "Alibaba"
+    assert payload["title"] == "Wireless earbuds"
+    assert float(payload["unit_price"]) == 1200
+
+    # Resolving a marketplace URL extracts marketplace, currency, shipping, and slug fallback.
+    resolved_url = await client.post(
+        "/api/v1/sourcing/listings/resolve",
+        headers=headers,
+        json={"query": "http://127.0.0.1:8001/wireless-earbuds-pro"},
+    )
+    assert resolved_url.status_code == 200, resolved_url.text
+    assert resolved_url.json()["marketplace"] == "Other"
+    assert resolved_url.json()["unit_price"] is None
+
+    # Long marketplace URLs (>255 chars with tracking params) can be saved to the cart.
+    long_url = (
+        "https://www.dhgate.com/product/apple-original-refurbished-unlocked-xs-max/"
+        "973346507.html?dspm=pcen.drt-4119.rec_fd-floor_1726626171672.tab1-4."
+        "wKikdMC3Qp0sJZLAx6TJ&resource_id=973346507&d1_click_type=item&"
+        "scm_id=rec.yml...__marketp13n__promo_cs_shuffler_lanhai_greenScreenFlag_"
+        "0.0_973346507_8aaa8e7e8a882608018a8829c37c0076_.&"
+        "skuId=1527368066300829744&stockCountry=CN"
+    )
+    assert len(long_url) > 255
+    long_cart = await client.post(
+        "/api/v1/sourcing/cart",
+        headers=headers,
+        json={
+            "listing_id": long_url,
+            "marketplace": "DHgate",
+            "title": "Apple Original Refurbished Unlocked Xs Max",
+            "unit_price": 25000,
+            "currency": "BDT",
+            "shipping_estimate": "Direct door-to-door shipping (Orig: USD 204.92)",
+        },
+    )
+    assert long_cart.status_code == 200, long_cart.text
+    assert long_cart.json()["listing_id"] == long_url

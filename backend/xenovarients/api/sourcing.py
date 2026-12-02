@@ -16,6 +16,7 @@ from xenovarients.models.sourcing import (
     TrackedProduct,
 )
 from xenovarients.platform.market import run_research
+from xenovarients.platform.market.listing_resolver import resolve_listing
 from xenovarients.platform.onboarding import (
     MAX_LENGTHS,
     STEPS,
@@ -62,12 +63,12 @@ class TrackIn(BaseModel):
 
 
 class CartListingIn(BaseModel):
-    listing_id: str = Field(min_length=1, max_length=255)
+    listing_id: str = Field(min_length=1, max_length=2048)
     marketplace: str = Field(min_length=1, max_length=64)
     title: str = Field(min_length=1)
     unit_price: Decimal | None = Field(default=None, ge=0)
-    currency: str = "BDT"
-    shipping_estimate: str | None = None
+    currency: str = Field(default="BDT", min_length=1, max_length=8)
+    shipping_estimate: str | None = Field(default=None, max_length=512)
 
 
 class CartListingOut(BaseModel):
@@ -80,6 +81,22 @@ class CartListingOut(BaseModel):
     unit_price: Decimal | None
     currency: str
     shipping_estimate: str | None
+
+
+class ResolveListingIn(BaseModel):
+    query: str = Field(min_length=1, max_length=2048)
+    marketplace: str | None = Field(default=None, max_length=64)
+
+
+class ResolveListingOut(BaseModel):
+    listing_id: str
+    marketplace: str | None = None
+    title: str | None = None
+    unit_price: Decimal | None = None
+    currency: str | None = None
+    shipping_estimate: str | None = None
+    source: str
+    note: str | None = None
 
 
 class ResearchIn(BaseModel):
@@ -339,6 +356,44 @@ async def track_product(
         )
         await session.commit()
     return {"keyword": keyword}
+
+
+@router.post("/listings/resolve", response_model=ResolveListingOut)
+async def resolve_cart_listing(
+    body: ResolveListingIn,
+    principal: Principal = Depends(get_principal),
+    session: AsyncSession = Depends(get_tenant_session),
+) -> ResolveListingOut:
+    cleaned = body.query.strip()
+    existing = await session.scalar(
+        select(SourcingCartListing).where(
+            SourcingCartListing.business_id == principal.business_id,
+            SourcingCartListing.listing_id == cleaned,
+        )
+    )
+    if existing is not None:
+        return ResolveListingOut(
+            listing_id=existing.listing_id,
+            marketplace=existing.marketplace,
+            title=existing.title,
+            unit_price=existing.unit_price,
+            currency=existing.currency,
+            shipping_estimate=existing.shipping_estimate,
+            source="cart",
+            note="Loaded existing listing from your sourcing cart.",
+        )
+
+    resolved = await resolve_listing(cleaned, marketplace=body.marketplace)
+    return ResolveListingOut(
+        listing_id=resolved.listing_id,
+        marketplace=resolved.marketplace,
+        title=resolved.title,
+        unit_price=resolved.unit_price,
+        currency=resolved.currency,
+        shipping_estimate=resolved.shipping_estimate,
+        source=resolved.source,
+        note=resolved.note,
+    )
 
 
 @router.get("/cart", response_model=list[CartListingOut])

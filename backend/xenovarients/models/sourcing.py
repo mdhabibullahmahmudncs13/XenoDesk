@@ -86,9 +86,9 @@ class SourcingCartListing(Base, TenantScopedMixin, TimestampMixin):
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    listing_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    listing_id: Mapped[str] = mapped_column(String(2048), nullable=False)
     marketplace: Mapped[str] = mapped_column(String(64), nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
     unit_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     currency: Mapped[str] = mapped_column(String(8), nullable=False, default="BDT")
-    shipping_estimate: Mapped[str | None] = mapped_column(String(255))
+    shipping_estimate: Mapped[str | None] = mapped_column(String(512))
