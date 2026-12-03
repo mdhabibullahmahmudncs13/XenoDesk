@@ -69,8 +69,19 @@ export function CoPurchaseGraph({ refreshTrigger = 0 }: { refreshTrigger?: numbe
       return;
     }
 
-    const width = 640;
-    const height = 300;
+    const width = 800;
+    const height = 420;
+    const padX = 115;
+    const padTop = 48;
+    const padBottom = 64;
+    const radiusOf = (d: SimNode) => Math.min(24, 10 + d.degree_weight * 2);
+    const shortLabel = (label: string) =>
+      label.length > 26 ? `${label.slice(0, 25).trimEnd()}…` : label;
+    const clampPos = (d: SimNode) => ({
+      x: Math.max(padX, Math.min(width - padX, d.x ?? width / 2)),
+      y: Math.max(padTop, Math.min(height - padBottom, d.y ?? height / 2)),
+    });
+
     const svg = d3.select(svgEl);
     svg.selectAll("*").remove();
 
@@ -91,11 +102,13 @@ export function CoPurchaseGraph({ refreshTrigger = 0 }: { refreshTrigger?: numbe
         d3
           .forceLink<SimNode, SimLink>(links)
           .id((d) => d.id)
-          .distance(100),
+          .distance(190),
       )
-      .force("charge", d3.forceManyBody().strength(-220))
+      .force("charge", d3.forceManyBody().strength(-520))
+      .force("x", d3.forceX<SimNode>(width / 2).strength(0.06))
+      .force("y", d3.forceY<SimNode>(height / 2).strength(0.08))
       .force("center", d3.forceCenter(width / 2, height / 2))
-      .force("collide", d3.forceCollide<SimNode>(28));
+      .force("collide", d3.forceCollide<SimNode>((d) => radiusOf(d) + 64));
 
     const linkSelection = svg
       .append("g")
@@ -112,32 +125,39 @@ export function CoPurchaseGraph({ refreshTrigger = 0 }: { refreshTrigger?: numbe
       .data(nodes)
       .join("g");
 
+    nodeSelection.append("title").text((d) => d.label);
+
     nodeSelection
       .append("circle")
-      .attr("r", (d) => Math.min(24, 10 + d.degree_weight * 2))
+      .attr("r", radiusOf)
       .attr("fill", "#9fe870")
       .attr("stroke", "#0e0f0c")
       .attr("stroke-width", 1.5);
 
     nodeSelection
       .append("text")
-      .text((d) => d.label)
-      .attr("x", 14)
-      .attr("y", 4)
+      .text((d) => shortLabel(d.label))
+      .attr("x", 0)
+      .attr("y", (d) => radiusOf(d) + 18)
+      .attr("text-anchor", "middle")
       .attr("font-size", "12px")
-      .attr("fill", "#0e0f0c");
+      .attr("font-weight", "600")
+      .attr("fill", "#0e0f0c")
+      .attr("paint-order", "stroke")
+      .attr("stroke", "#fafcfa")
+      .attr("stroke-width", 4)
+      .attr("stroke-linejoin", "round");
 
     simulation.on("tick", () => {
       linkSelection
-        .attr("x1", (d) => (d.source as SimNode).x ?? 0)
-        .attr("y1", (d) => (d.source as SimNode).y ?? 0)
-        .attr("x2", (d) => (d.target as SimNode).x ?? 0)
-        .attr("y2", (d) => (d.target as SimNode).y ?? 0);
+        .attr("x1", (d) => clampPos(d.source as SimNode).x)
+        .attr("y1", (d) => clampPos(d.source as SimNode).y)
+        .attr("x2", (d) => clampPos(d.target as SimNode).x)
+        .attr("y2", (d) => clampPos(d.target as SimNode).y);
 
       nodeSelection.attr("transform", (d) => {
-        const cx = Math.max(20, Math.min(width - 80, d.x ?? width / 2));
-        const cy = Math.max(20, Math.min(height - 20, d.y ?? height / 2));
-        return `translate(${cx}, ${cy})`;
+        const { x, y } = clampPos(d);
+        return `translate(${x}, ${y})`;
       });
     });
 
@@ -190,7 +210,7 @@ export function CoPurchaseGraph({ refreshTrigger = 0 }: { refreshTrigger?: numbe
             <svg
               ref={svgRef}
               className="cg-graph-svg"
-              viewBox="0 0 640 300"
+              viewBox="0 0 800 420"
               role="img"
               aria-label="Co-purchase network of product variants bought together by repeat buyers"
             />

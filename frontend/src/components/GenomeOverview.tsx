@@ -37,8 +37,10 @@ export function GenomeOverview() {
       <div className="cg-cards">
         {features.map((feature) => (
           <Link className="data-card cg-card" href={feature.href} key={feature.href}>
-            <strong>{feature.title}</strong>
-            <p className="muted">{feature.body}</p>
+            <div className="cg-card-body">
+              <strong>{feature.title}</strong>
+              <p className="muted">{feature.body}</p>
+            </div>
             <span className="cg-link">Open</span>
           </Link>
         ))}

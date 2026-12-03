@@ -137,8 +137,10 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
             <button type="button" onClick={() => { clearAccessToken(); router.replace("/login"); }}>Sign out</button>
           </div>
         </header>
-        <div className="content-region">{children}</div>
-        <BubbleOverlay />
+        <div className="workspace-body">
+          <div className="content-region">{children}</div>
+          <BubbleOverlay />
+        </div>
       </main>
     </div>
   );
