@@ -5,6 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 import { type ApiState, fetchApi } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 
+import { filterManagementNotifications } from "../lib/format";
+
 type Notification = {
   id: string;
   kind: string;
@@ -21,8 +23,8 @@ export function Notifications() {
 
   const load = useCallback(async () => {
     try {
-      const data = await fetchApi<{ items: Notification[] }>("/api/v1/notifications");
-      setState({ status: "ready", data: data.items });
+      const data = await fetchApi<{ items: Notification[] }>("/api/v1/notifications?limit=200");
+      setState({ status: "ready", data: filterManagementNotifications(data.items) });
     } catch (err) {
       setState({ status: "error", message: err instanceof Error ? err.message : "Unable to load notifications." });
     }

@@ -64,6 +64,7 @@ function RestoreProductView() {
   const [catalogueQuery, setCatalogueQuery] = useState("");
   const [appliedCatalogueQuery, setAppliedCatalogueQuery] = useState("");
   const [canManageStock, setCanManageStock] = useState(false);
+  const [stockOpen, setStockOpen] = useState(params.get("manage_stock") === "1");
   const [stockProductId, setStockProductId] = useState("");
   const [stockVariantId, setStockVariantId] = useState("");
   const [stockSaving, setStockSaving] = useState(false);
@@ -103,8 +104,10 @@ function RestoreProductView() {
     setCatalogueLoading(true);
     setCatalogueError("");
     try {
-      const data = await fetchApi<{ items: Product[] }>("/api/v1/customer-genome/products?" +
-        new URLSearchParams({ limit: "200", q: query }));
+      const data = await fetchApi<{ items: Product[] }>(
+        "/api/v1/customer-genome/products?" +
+          new URLSearchParams({ limit: "200", q: query }),
+      );
       setProducts(data.items);
       setAppliedCatalogueQuery(query);
     } catch (err) {
@@ -216,7 +219,9 @@ function RestoreProductView() {
     setStockEventId(null);
     try {
       const result = await fetchApi<{
-        product_id: string; variant_id: string; restock_event_id: string | null;
+        product_id: string;
+        variant_id: string;
+        restock_event_id: string | null;
       }>("/api/v1/customer-genome/inventory/stock", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -246,8 +251,10 @@ function RestoreProductView() {
     setNotice("");
     setFormError("");
     try {
-      await fetchApi("/api/v1/customer-genome/product-interests/" + interestId + "/withdraw-consent",
-        { method: "POST" });
+      await fetchApi(
+        "/api/v1/customer-genome/product-interests/" + interestId + "/withdraw-consent",
+        { method: "POST" },
+      );
       setNotice("Restock permission withdrawn for this customer and channel.");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Unable to withdraw permission.");
@@ -258,173 +265,278 @@ function RestoreProductView() {
   const stockVariants = products.find((item) => item.id === stockProductId)?.variants ?? [];
 
   return (
-    <section className="screen" aria-labelledby="screen-title">
-      <div className="screen-heading">
-        <div>
-          <p className="eyebrow">CUSTOMER GENOME</p>
+    <section className="screen rp-screen" aria-labelledby="screen-title">
+      <header className="data-card rp-header-bar">
+        <div className="rp-header-copy">
+          <p className="eyebrow">Customer genome</p>
           <h1 id="screen-title">Restore product</h1>
           <p className="muted">
             Waiting lists by product and variant. A restock never sends anything by itself.
           </p>
         </div>
-        <div className="dashboard-heading-actions">
-          <Link className="secondary-action" href="/customer-genome/restock-events">
-            Restock events
-          </Link>
-          <Link className="secondary-action" href="/customer-genome/repeat-buyers">
-            Repeat buyers
-          </Link>
-        </div>
-      </div>
 
-      <search>
-        <form className="cg-toolbar" method="get" action="/customer-genome/product-interests"
-          aria-label="Filter product catalogue" onSubmit={(event) => {
-          event.preventDefault();
-          setProductId("");
-          setVariantId("");
-          setStockProductId("");
-          setStockVariantId("");
-          void loadCatalogue(catalogueQuery.trim());
-        }}>
-          <label className="cg-field" htmlFor="catalogue-query">Find by product name
-            <input id="catalogue-query" name="q" type="search" maxLength={120}
-              value={catalogueQuery} onChange={(event) => setCatalogueQuery(event.target.value)} />
-          </label>
-          <button type="submit" className="secondary-action" disabled={catalogueLoading}>Find products</button>
-        </form>
-      </search>
-      {canManageStock && (
-        <details className="data-card cg-stack" id="manage-variant-stock"
-          open={params.get("manage_stock") === "1"}>
-          <summary>Manage variant stock</summary>
-          <p className="cg-note">Save an out-of-stock variant at zero. Updating that same variant to a positive quantity creates a restock event.</p>
-          <form className="cg-form-actions" method="post"
-            action="/api/v1/customer-genome/inventory/stock" onSubmit={saveStock}
-            aria-label="Manage variant stock" aria-busy={stockSaving}>
-            <div className="cg-field">
+        <div className="rp-header-controls">
+          <search>
+            <form
+              className="rp-search-form"
+              method="get"
+              action="/customer-genome/product-interests"
+              aria-label="Filter product catalogue"
+              onSubmit={(event) => {
+                event.preventDefault();
+                setProductId("");
+                setVariantId("");
+                setStockProductId("");
+                setStockVariantId("");
+                void loadCatalogue(catalogueQuery.trim());
+              }}
+            >
+              <label className="visually-hidden" htmlFor="catalogue-query">
+                Find by product name
+              </label>
+              <input
+                id="catalogue-query"
+                className="rp-input"
+                name="q"
+                type="search"
+                maxLength={120}
+                placeholder="Find by product name"
+                value={catalogueQuery}
+                onChange={(event) => setCatalogueQuery(event.target.value)}
+              />
+              <button type="submit" className="rp-btn-outline" disabled={catalogueLoading}>
+                {catalogueLoading ? "Searching…" : "Find products"}
+              </button>
+            </form>
+          </search>
+
+          {canManageStock && (
+            <button
+              type="button"
+              className={stockOpen ? "rp-btn-outline is-active" : "rp-btn-outline"}
+              aria-expanded={stockOpen}
+              aria-controls="manage-variant-stock"
+              onClick={() => setStockOpen((open) => !open)}
+            >
+              Manage variant stock
+            </button>
+          )}
+        </div>
+      </header>
+
+      {canManageStock && stockOpen && (
+        <section
+          className="data-card rp-stock-panel"
+          id="manage-variant-stock"
+          aria-labelledby="manage-stock-title"
+        >
+          <div className="rp-panel-head">
+            <div>
+              <strong id="manage-stock-title">Manage variant stock</strong>
+              <p className="rp-note">
+                Save an out-of-stock variant at zero. Updating that same variant to a positive
+                quantity creates a restock event.
+              </p>
+            </div>
+          </div>
+          <form
+            className="rp-stock-form"
+            method="post"
+            action="/api/v1/customer-genome/inventory/stock"
+            onSubmit={saveStock}
+            aria-label="Manage variant stock"
+            aria-busy={stockSaving}
+          >
+            <div className="rp-field">
               <label htmlFor="stock-product">Product</label>
-              <select id="stock-product" name="product_id" value={stockProductId}
-                onChange={(event) => { setStockProductId(event.target.value); setStockVariantId(""); }}>
+              <select
+                id="stock-product"
+                className="rp-input"
+                name="product_id"
+                value={stockProductId}
+                onChange={(event) => {
+                  setStockProductId(event.target.value);
+                  setStockVariantId("");
+                }}
+              >
                 <option value="">New product</option>
-                {products.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                {products.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
               </select>
             </div>
-            {!stockProductId && <label className="cg-field">Product name
-              <input name="product_name" maxLength={255} required />
-            </label>}
-            {!!stockProductId && <div className="cg-field">
-              <label htmlFor="stock-variant">Variant</label>
-              <select id="stock-variant" name="variant_id" value={stockVariantId}
-                onChange={(event) => setStockVariantId(event.target.value)}>
-                <option value="">New variant</option>
-                {stockVariants.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-              </select>
-            </div>}
-            {!stockVariantId && <label className="cg-field">Variant name
-              <input name="variant_name" maxLength={255} required placeholder="e.g. Red / M" />
-            </label>}
-            <label className="cg-field">Available units
-              <input key={stockVariantId} name="stock_on_hand" type="number" min="0"
-                max="2147483647" required
-                defaultValue={stockVariants.find((item) => item.id === stockVariantId)?.stock_on_hand} />
+            {!stockProductId && (
+              <label className="rp-field">
+                <span>Product name</span>
+                <input className="rp-input" name="product_name" maxLength={255} required />
+              </label>
+            )}
+            {!!stockProductId && (
+              <div className="rp-field">
+                <label htmlFor="stock-variant">Variant</label>
+                <select
+                  id="stock-variant"
+                  className="rp-input"
+                  name="variant_id"
+                  value={stockVariantId}
+                  onChange={(event) => setStockVariantId(event.target.value)}
+                >
+                  <option value="">New variant</option>
+                  {stockVariants.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {!stockVariantId && (
+              <label className="rp-field">
+                <span>Variant name</span>
+                <input
+                  className="rp-input"
+                  name="variant_name"
+                  maxLength={255}
+                  required
+                  placeholder="e.g. Red / M"
+                />
+              </label>
+            )}
+            <label className="rp-field">
+              <span>Available units</span>
+              <input
+                key={stockVariantId}
+                className="rp-input"
+                name="stock_on_hand"
+                type="number"
+                min="0"
+                max="2147483647"
+                required
+                defaultValue={stockVariants.find((item) => item.id === stockVariantId)?.stock_on_hand}
+              />
             </label>
-            <button type="submit" className="primary-action" disabled={stockSaving}>
+            <button type="submit" className="rp-btn-primary" disabled={stockSaving}>
               {stockSaving ? "Saving…" : "Save stock"}
             </button>
           </form>
-          <p role="status">{stockNotice}</p>
-          {stockError && <p role="alert">{stockError}</p>}
-          {stockEventId && <Link className="cg-link"
-            href={"/customer-genome/restock-events/" + stockEventId + "/preview"}>Open restock event</Link>}
-        </details>
+          {stockNotice && <p className="cg-success" role="status">{stockNotice}</p>}
+          {stockError && <p className="error-text" role="alert">{stockError}</p>}
+          {stockEventId && (
+            <Link
+              className="cg-link"
+              href={"/customer-genome/restock-events/" + stockEventId + "/preview"}
+            >
+              Open restock event
+            </Link>
+          )}
+        </section>
       )}
-      {catalogueLoading && <p role="status">Loading product catalogue…</p>}
-      {catalogueError && <div role="alert" className="state-card error">
-        <p>Unable to load the product catalogue. {catalogueError}</p>
-        <button className="secondary-action" type="button"
-          onClick={() => void loadCatalogue(catalogueQuery.trim())}>Retry catalogue</button>
-      </div>}
-      {!catalogueLoading && !catalogueError && products.length === 0 && <p role="status">
-        {appliedCatalogueQuery ? "No products match this search."
-          : <>No catalogue products yet. {canManageStock ? "Use Manage variant stock to add the first variant."
-            : "Ask an owner or admin to add a product variant."}</>}
-      </p>}
 
-      <div className="cg-split">
-        <form className="data-card cg-form" onSubmit={addInterest}>
-          <div className="card-header">
+      {catalogueError && (
+        <div role="alert" className="state-card error">
+          <p>Unable to load the product catalogue. {catalogueError}</p>
+          <button
+            className="secondary-action"
+            type="button"
+            onClick={() => void loadCatalogue(catalogueQuery.trim())}
+          >
+            Retry catalogue
+          </button>
+        </div>
+      )}
+
+      {!catalogueLoading && !catalogueError && products.length === 0 && (
+        <p className="muted" role="status">
+          {appliedCatalogueQuery ? (
+            "No products match this search."
+          ) : (
+            <>
+              No catalogue products yet.{" "}
+              {canManageStock
+                ? "Use Manage variant stock to add the first variant."
+                : "Ask an owner or admin to add a product variant."}
+            </>
+          )}
+        </p>
+      )}
+
+      <div className="rp-split">
+        <form className="data-card rp-form" onSubmit={addInterest}>
+          <div className="rp-panel-head">
             <strong>Add to waiting list</strong>
             <span className="chip">Staff action</span>
           </div>
 
-          <fieldset className="cg-fieldset">
-            <legend>Customer</legend>
-            {selected ? (
-              <div className="cg-selected">
-                <div>
-                  <strong>{selected.name ?? "Unnamed customer"}</strong>
-                  <span className="muted">
-                    {" "}
-                    · {selected.order_count} qualifying order
-                    {selected.order_count === 1 ? "" : "s"}
-                  </span>
-                </div>
-                <button className="cg-link" type="button" onClick={() => setSelected(null)}>
-                  Change
-                </button>
-              </div>
-            ) : (
-              <>
-                <div className="cg-inline">
-                  <label className="visually-hidden" htmlFor="waiting-customer">
-                    Search customers
-                  </label>
-                  <input
-                    id="waiting-customer"
-                    type="search"
-                    value={customerQuery}
-                    onChange={(event) => setCustomerQuery(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key !== "Enter") return;
-                      // Enter searches instead of submitting the Add to waiting list form.
-                      event.preventDefault();
-                      void searchCustomers();
-                    }}
-                    placeholder="Name, phone or email"
-                  />
-                  <button
-                    className="secondary-action"
-                    type="button"
-                    onClick={() => void searchCustomers()}
-                    disabled={searching}
-                  >
-                    {searching ? "Searching…" : "Find"}
+          <div className="rp-form-stack">
+            <div className="rp-field">
+              <label htmlFor="waiting-customer">Customer</label>
+              {selected ? (
+                <div className="cg-selected">
+                  <div>
+                    <strong>{selected.name ?? "Unnamed customer"}</strong>
+                    <span className="muted">
+                      {" "}
+                      · {selected.order_count} qualifying order
+                      {selected.order_count === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  <button className="cg-link" type="button" onClick={() => setSelected(null)}>
+                    Change
                   </button>
                 </div>
-                {matches.length > 0 && (
-                  <ul className="cg-matches">
-                    {matches.map((customer) => (
-                      <li key={customer.id}>
-                        <button type="button" onClick={() => pickCustomer(customer)}>
-                          <strong>{customer.name ?? "Unnamed customer"}</strong>
-                          <span className="muted">
-                            {contactOf(customer) ?? "No contact"} · {customer.order_count} orders
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </>
-            )}
-          </fieldset>
+              ) : (
+                <>
+                  <div className="rp-inline">
+                    <input
+                      id="waiting-customer"
+                      className="rp-input"
+                      type="search"
+                      value={customerQuery}
+                      onChange={(event) => setCustomerQuery(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Enter") return;
+                        // Enter searches instead of submitting the Add to waiting list form.
+                        event.preventDefault();
+                        void searchCustomers();
+                      }}
+                      placeholder="Name, phone or email"
+                    />
+                    <button
+                      className="rp-btn-outline"
+                      type="button"
+                      onClick={() => void searchCustomers()}
+                      disabled={searching}
+                    >
+                      {searching ? "Finding…" : "Find"}
+                    </button>
+                  </div>
+                  {matches.length > 0 && (
+                    <ul className="cg-matches">
+                      {matches.map((customer) => (
+                        <li key={customer.id}>
+                          <button type="button" onClick={() => pickCustomer(customer)}>
+                            <strong>{customer.name ?? "Unnamed customer"}</strong>
+                            <span className="muted">
+                              {contactOf(customer) ?? "No contact"} · {customer.order_count} orders
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
+            </div>
 
-          <fieldset className="cg-fieldset">
-            <legend>Product</legend>
-            <label className="cg-field">
+            <label className="rp-field">
               <span>Product</span>
-              <select value={productId} onChange={(event) => chooseProduct(event.target.value)}>
+              <select
+                className="rp-input"
+                value={productId}
+                onChange={(event) => chooseProduct(event.target.value)}
+              >
                 <option value="">Select a product</option>
                 {products.map((item) => (
                   <option key={item.id} value={item.id}>
@@ -433,9 +545,11 @@ function RestoreProductView() {
                 ))}
               </select>
             </label>
-            <label className="cg-field">
+
+            <label className="rp-field">
               <span>Variant</span>
               <select
+                className="rp-input"
                 value={variantId}
                 onChange={(event) => setVariantId(event.target.value)}
                 disabled={variants.length === 0}
@@ -451,46 +565,47 @@ function RestoreProductView() {
                 ))}
               </select>
             </label>
-            {product && variants.length === 0 && (
-              <p className="cg-note">This product has no variants yet, so no interest can be recorded.</p>
-            )}
-          </fieldset>
 
-          <fieldset className="cg-fieldset">
-            <legend>Contact</legend>
-            <label className="cg-field">
-              <span>Channel</span>
-              <select value={channel} onChange={(event) => {
-                setChannel(event.target.value);
-                setContactValue("");
-                setConsent(false);
-              }}>
-                {CHANNELS.map((option) => (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="cg-field">
-              <span>Address (optional)</span>
-              <input
-                type="text"
-                value={contactValue}
-                onChange={(event) => setContactValue(event.target.value)}
-                placeholder="Defaults to the customer's email or phone"
-              />
-            </label>
-            {(channel === "email" || channel === "sms") && (
-              <label>
-                <input name="consent_confirmed" type="checkbox" checked={consent}
-                  onChange={(event) => setConsent(event.target.checked)} />
-                {" "}The customer agreed to receive restock notifications on this channel.
-              </label>
+            {product && variants.length === 0 && (
+              <p className="rp-note">This product has no variants yet, so no interest can be recorded.</p>
             )}
-            <label className="cg-field">
+
+            <div className="rp-row-2">
+              <label className="rp-field">
+                <span>Channel</span>
+                <select
+                  className="rp-input"
+                  value={channel}
+                  onChange={(event) => {
+                    setChannel(event.target.value);
+                    setContactValue("");
+                    setConsent(false);
+                  }}
+                >
+                  {CHANNELS.map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="rp-field">
+                <span>Address (optional)</span>
+                <input
+                  className="rp-input"
+                  type="text"
+                  value={contactValue}
+                  onChange={(event) => setContactValue(event.target.value)}
+                  placeholder="Email or phone"
+                />
+              </label>
+            </div>
+
+            <label className="rp-field">
               <span>Quantity (optional)</span>
               <input
+                className="rp-input"
                 type="number"
                 min="1"
                 value={quantity}
@@ -498,27 +613,42 @@ function RestoreProductView() {
                 placeholder="1"
               />
             </label>
-          </fieldset>
 
-          {formError && (
-            <p className="error-text" role="alert">
-              {formError}
-            </p>
-          )}
-          {notice && (
-            <p className="cg-success" role="status">
-              {notice}
-            </p>
-          )}
-          <button className="primary-action" type="submit" disabled={saving}>
-            {saving ? "Adding…" : "Add to waiting list"}
-          </button>
+            {(channel === "email" || channel === "sms") && (
+              <label className="rp-checkbox">
+                <input
+                  name="consent_confirmed"
+                  type="checkbox"
+                  checked={consent}
+                  onChange={(event) => setConsent(event.target.checked)}
+                />
+                <span>The customer agreed to receive restock notifications on this channel.</span>
+              </label>
+            )}
+
+            {formError && (
+              <p className="error-text" role="alert">
+                {formError}
+              </p>
+            )}
+            {notice && (
+              <p className="cg-success" role="status">
+                {notice}
+              </p>
+            )}
+
+            <button className="rp-btn-primary rp-submit" type="submit" disabled={saving}>
+              {saving ? "Adding…" : "Add to waiting list"}
+            </button>
+          </div>
         </form>
 
-        <div className="cg-groups">
-          <div className="cg-groups-head">
-            <strong>Waiting lists</strong>
-            <span className="chip">{totalWaiting} waiting{waitingOffset || hasMoreWaiting ? " on this page" : ""}</span>
+        <section className="data-card rp-waiting-panel" aria-labelledby="waiting-lists-title">
+          <div className="rp-panel-head">
+            <strong id="waiting-lists-title">Waiting lists</strong>
+            <span className="chip">
+              {totalWaiting} waiting{waitingOffset || hasMoreWaiting ? " on this page" : ""}
+            </span>
           </div>
 
           {error && (
@@ -540,53 +670,76 @@ function RestoreProductView() {
               <p>Add a customer to a variant and the list appears here.</p>
             </div>
           ) : (
-            groups.map((group) => (
-              <article className="data-card cg-group" key={`${group.product_id}-${group.variant_id}`}>
-                <div className="cg-group-head">
-                  <div>
-                    <strong>{group.product_name}</strong>
-                    <p className="muted">{group.variant_name}</p>
-                  </div>
-                  <div className="cg-order-badges">
-                    <span className={group.is_available ? "chip" : "unavailable-chip"}>
-                      {group.is_available ? `${group.stock_on_hand} in stock` : "Out of stock"}
-                    </span>
-                    <span className="cg-status">{group.waiting_count} waiting</span>
-                  </div>
-                </div>
-                <ul className="cg-waiters">
-                  {group.entries.map((entry) => (
-                    <li key={entry.interest_id}>
-                      <div>
-                        <strong>{entry.customer_name ?? "Unnamed customer"}</strong>
-                        <span className="muted">
-                          {" "}
-                          · {entry.contact_channel}: {entry.contact_value}
-                        </span>
-                      </div>
-                      <span className="muted">
-                        {formatDate(entry.requested_at)}
-                        {entry.quantity ? ` · ${entry.quantity} pcs` : ""}
+            <div className="rp-groups-list">
+              {groups.map((group) => (
+                <article
+                  className="rp-group-card"
+                  key={`${group.product_id}-${group.variant_id}`}
+                >
+                  <div className="cg-group-head">
+                    <div>
+                      <strong>{group.product_name}</strong>
+                      <p className="muted">{group.variant_name}</p>
+                    </div>
+                    <div className="cg-order-badges">
+                      <span className={group.is_available ? "chip" : "unavailable-chip"}>
+                        {group.is_available ? `${group.stock_on_hand} in stock` : "Out of stock"}
                       </span>
-                      <button className="cg-link" type="button"
-                        onClick={() => void withdrawConsent(entry.interest_id)}>
-                        Withdraw restock consent
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </article>
-            ))
-          )}
-          {!loading && (waitingOffset > 0 || hasMoreWaiting) && (
-            <div className="cg-form-actions" aria-label="Waiting list pages">
-              {waitingOffset > 0 && <button className="secondary-action" type="button"
-                onClick={() => void loadWaiting(waitingOffset - WAITING_PAGE_SIZE)}>Previous groups</button>}
-              {hasMoreWaiting && <button className="secondary-action" type="button"
-                onClick={() => void loadWaiting(waitingOffset + WAITING_PAGE_SIZE)}>Next groups</button>}
+                      <span className="cg-status">{group.waiting_count} waiting</span>
+                    </div>
+                  </div>
+                  <ul className="rp-waiters">
+                    {group.entries.map((entry) => (
+                      <li key={entry.interest_id}>
+                        <div className="rp-waiter-customer">
+                          <strong>{entry.customer_name ?? "Unnamed customer"}</strong>
+                          <span className="muted">
+                            {" "}
+                            · {entry.contact_channel}: {entry.contact_value}
+                          </span>
+                        </div>
+                        <span className="muted rp-waiter-meta">
+                          {formatDate(entry.requested_at)}
+                          {entry.quantity ? ` · ${entry.quantity} pcs` : ""}
+                        </span>
+                        <button
+                          className="rp-withdraw-btn"
+                          type="button"
+                          onClick={() => void withdrawConsent(entry.interest_id)}
+                        >
+                          Withdraw restock consent
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </article>
+              ))}
             </div>
           )}
-        </div>
+
+          {!loading && (waitingOffset > 0 || hasMoreWaiting) && (
+            <div className="cg-form-actions" aria-label="Waiting list pages">
+              {waitingOffset > 0 && (
+                <button
+                  className="rp-btn-outline"
+                  type="button"
+                  onClick={() => void loadWaiting(waitingOffset - WAITING_PAGE_SIZE)}
+                >
+                  Previous groups
+                </button>
+              )}
+              {hasMoreWaiting && (
+                <button
+                  className="rp-btn-outline"
+                  type="button"
+                  onClick={() => void loadWaiting(waitingOffset + WAITING_PAGE_SIZE)}
+                >
+                  Next groups
+                </button>
+              )}
+            </div>
+          )}
+        </section>
       </div>
     </section>
   );

@@ -39,3 +39,20 @@ export function contactOf(customer: {
 }): string | null {
   return customer.phone_e164 ?? customer.email_normalised ?? null;
 }
+
+const CUSTOMER_MESSAGE_KINDS = new Set([
+  "bubble",
+  "customer_message",
+  "inbound_message",
+  "messenger_message",
+]);
+
+/** True when a notification represents a customer chat message rather than a system/management alert. */
+export function isCustomerMessageNotification(notification: { kind?: string | null }): boolean {
+  return CUSTOMER_MESSAGE_KINDS.has((notification.kind ?? "").toLowerCase());
+}
+
+/** Shared helper for fetching unread system/management notifications, excluding customer chats. */
+export function filterManagementNotifications<T extends { kind?: string | null }>(items: T[]): T[] {
+  return items.filter((item) => !isCustomerMessageNotification(item));
+}

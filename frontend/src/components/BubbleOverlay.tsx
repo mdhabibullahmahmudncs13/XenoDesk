@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { Bell, PanelRightClose, PanelRightOpen } from "lucide-react";
 import { fetchApi, subscribeToEvents } from "../lib/api";
 import { formatDate, formatDateTime, formatMoney } from "../lib/format";
 
@@ -43,7 +44,17 @@ type BubbleResponse = { items: Bubble[] };
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:8001";
 
-export function BubbleOverlay() {
+export function BubbleOverlay({
+  minimized,
+  onToggleMinimize,
+  onExpand,
+  onCountChange,
+}: {
+  minimized: boolean;
+  onToggleMinimize: () => void;
+  onExpand: () => void;
+  onCountChange?: (count: number) => void;
+}) {
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Record<string, BubbleMessage[]>>({});
@@ -59,6 +70,10 @@ export function BubbleOverlay() {
       Object.values(urls).forEach((u) => URL.revokeObjectURL(u));
     };
   }, []);
+
+  useEffect(() => {
+    onCountChange?.(bubbles.length);
+  }, [bubbles.length, onCountChange]);
 
   const loadBlobUrl = useCallback(async (apiPath: string) => {
     if (mediaUrlsRef.current[apiPath]) return;
@@ -105,7 +120,7 @@ export function BubbleOverlay() {
       const response = await fetchApi<BubbleResponse>("/api/v1/customer-genome/returning-bubbles");
       setBubbles(response.items);
     } catch {
-      // The workspace stays usable when the optional overlay is unavailable.
+      // The workspace stays usable when the optional panel data is unavailable.
     }
   }, []);
 
@@ -153,6 +168,14 @@ export function BubbleOverlay() {
     if (bubble.state === "new") void setState(bubble.id, "seen");
   }
 
+  function expandToBubble(bubble: Bubble) {
+    onExpand();
+    setOpenId(bubble.id);
+    setReplyStatus("");
+    void loadBubbleMessages(bubble.id);
+    if (bubble.state === "new") void setState(bubble.id, "seen");
+  }
+
   async function sendReply(event: FormEvent<HTMLFormElement>, bubbleId: string) {
     event.preventDefault();
     const trimmed = replyText.trim();
@@ -181,141 +204,237 @@ export function BubbleOverlay() {
     }
   }
 
-  if (bubbles.length === 0) return null;
-
   return (
-    <aside className="bubble-stack" aria-label="Returning customer alerts">
-      {bubbles.slice(0, 3).map((bubble) => {
-        const open = openId === bubble.id;
-        return (
-          <article className="bubble-card" key={bubble.id}>
-            <button
-              className="bubble-head"
-              type="button"
-              aria-expanded={open}
-              onClick={() => toggle(bubble)}
-            >
-              <span className="bubble-avatar" aria-hidden="true">
-                {bubble.customer.initials ?? "?"}
-              </span>
-              <span className="bubble-title">
-                {bubble.is_returning_customer ? (
-                  <>
-                    <span className="chip">Returning customer</span>
-                    <strong>{bubble.customer.name ?? "Customer"}</strong>
-                    <span className="muted">
-                      {bubble.previous_order_count} orders ·{" "}
-                      {formatMoney(bubble.total_purchase_amount, bubble.currency)}
-                    </span>
-                  </>
-                ) : (
-                  <strong>Customer identity unresolved</strong>
-                )}
-              </span>
-              {bubble.state === "new" && <span className="bubble-dot" aria-label="New message" />}
-            </button>
+    <aside
+      className={minimized ? "bubble-dock is-minimized" : "bubble-dock"}
+      aria-label="Customer messages"
+    >
+      {minimized ? (
+        <div className="bubble-dock-rail">
+          <button
+            type="button"
+            className="bubble-dock-icon-btn"
+            onClick={onToggleMinimize}
+            title="Expand customer messages"
+            aria-label="Expand customer messages"
+            aria-expanded={false}
+          >
+            <PanelRightOpen size={18} aria-hidden="true" />
+          </button>
 
-            {bubble.last_message_preview && <p>{bubble.last_message_preview}</p>}
+          <button
+            type="button"
+            className="bubble-dock-bell-btn"
+            onClick={onExpand}
+            title={`${bubbles.length} active returning-customer alerts`}
+            aria-label={`Open customer messages (${bubbles.length} active)`}
+          >
+            <Bell size={18} aria-hidden="true" />
+            {bubbles.length > 0 && <span className="bubble-dock-badge">{bubbles.length}</span>}
+          </button>
 
-            {open && (
-              <>
-                <dl className="bubble-detail">
-                  <div>
-                    <dt>Last purchase</dt>
-                    <dd>{formatDate(bubble.last_purchase_date)}</dd>
-                  </div>
-                  <div>
-                    <dt>Message</dt>
-                    <dd>{formatDateTime(bubble.last_message_at)}</dd>
-                  </div>
-                  <div>
-                    <dt>Figures as of</dt>
-                    <dd>{formatDateTime(bubble.data_as_of)}</dd>
-                  </div>
-                </dl>
-
-                {(messages[bubble.id]?.length ?? 0) > 0 && (
-                  <div className="bubble-thread">
-                    {messages[bubble.id].slice(-3).map((msg) => (
-                      <div key={msg.id} className="bubble-msg">
-                        {msg.content && <p>{msg.content}</p>}
-                        {msg.attachments.map((att) => {
-                          const blobUrl = att.media_url ? mediaUrls[att.media_url] : undefined;
-                          return (
-                            <div key={`${msg.id}-${att.index}`} className="bubble-media">
-                              {att.type === "image" && blobUrl && (
-                                <img src={blobUrl} alt={att.extracted_text || "Customer image"} />
-                              )}
-                              {att.type === "audio" && blobUrl && (
-                                <audio controls src={blobUrl} />
-                              )}
-                              {att.type === "video" && blobUrl && (
-                                <video controls src={blobUrl} />
-                              )}
-                              {att.extracted_text && (
-                                <p className="muted">Transcript/OCR: {att.extracted_text}</p>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {bubble.channel === "messenger" && (
-                  <form className="bubble-reply-form" onSubmit={(e) => void sendReply(e, bubble.id)}>
-                    <label className="visually-hidden" htmlFor={`reply-${bubble.id}`}>
-                      Reply on Messenger
-                    </label>
-                    <input
-                      id={`reply-${bubble.id}`}
-                      type="text"
-                      placeholder="Reply on Messenger…"
-                      value={replyText}
-                      onChange={(e) => setReplyText(e.target.value)}
-                    />
-                    <button className="secondary-action" type="submit" disabled={replyBusy}>
-                      {replyBusy ? "Sending…" : "Send"}
-                    </button>
-                  </form>
-                )}
-                {replyStatus && (
-                  <p className="muted" role="status">
-                    {replyStatus}
-                  </p>
-                )}
-              </>
-            )}
-
-            <div className="bubble-actions">
-              {bubble.history_url && (
-                <Link
-                  className="bubble-action"
-                  href={`/customer-genome/history?customer_id=${encodeURIComponent(bubble.customer.id)}`}
-                >
-                  View history
-                </Link>
-              )}
-              <Link
-                className="bubble-action"
-                href={`/customer-genome/product-interests?customer_id=${encodeURIComponent(
-                  bubble.customer.id,
-                )}`}
+          <div className="bubble-dock-avatars" aria-label="Incoming customer alerts">
+            {bubbles.slice(0, 6).map((bubble) => (
+              <button
+                key={bubble.id}
+                type="button"
+                className="bubble-dock-avatar-btn"
+                title={bubble.customer.name ?? "Customer identity unresolved"}
+                aria-label={`Open message from ${bubble.customer.name ?? "unresolved customer"}`}
+                onClick={() => expandToBubble(bubble)}
               >
-                Add to waiting list
-              </Link>
-              <button type="button" onClick={() => void setState(bubble.id, "dismissed")}>
-                Dismiss
+                <span>{bubble.customer.initials ?? "?"}</span>
+                {bubble.state === "new" && <i className="bubble-dock-dot" aria-hidden="true" />}
               </button>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="bubble-dock-head">
+            <div>
+              <h2>Customer messages</h2>
+              <p className="muted">
+                {bubbles.length} active returning-customer {bubbles.length === 1 ? "alert" : "alerts"}
+              </p>
             </div>
-          </article>
-        );
-      })}
-      {bubbles.length > 3 && (
-        <Link className="chip" href="/customer-genome/repeat-buyers">
-          +{bubbles.length - 3} more alerts
-        </Link>
+            <button
+              type="button"
+              className="bubble-dock-icon-btn"
+              onClick={onToggleMinimize}
+              title="Minimize customer messages"
+              aria-label="Minimize customer messages"
+              aria-expanded={true}
+            >
+              <PanelRightClose size={18} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="bubble-dock-links">
+            <Link className="cg-link" href="/notifications">
+              View all notifications
+            </Link>
+          </div>
+
+          <div className="bubble-dock-list">
+            {bubbles.length === 0 ? (
+              <div className="state-card empty" role="status">
+                <strong>No active customer alerts</strong>
+                <p>Returning buyer messages appear here when customers reach out.</p>
+              </div>
+            ) : (
+              bubbles.map((bubble) => {
+                const expanded = openId === bubble.id;
+                return (
+                  <article className="bubble-card" key={bubble.id}>
+                    <div className="bubble-head-row">
+                      <Link
+                        href={`/messages?thread=${encodeURIComponent(bubble.id)}`}
+                        className="bubble-head-link"
+                        onClick={() => {
+                          if (bubble.state === "new") void setState(bubble.id, "seen");
+                        }}
+                      >
+                        <span className="bubble-avatar" aria-hidden="true">
+                          {bubble.customer.initials ?? "?"}
+                        </span>
+                        <span className="bubble-title">
+                          {bubble.is_returning_customer ? (
+                            <>
+                              <span className="chip">Returning customer</span>
+                              <strong>{bubble.customer.name ?? "Customer"}</strong>
+                              <span className="muted">
+                                {bubble.previous_order_count} orders ·{" "}
+                                {formatMoney(bubble.total_purchase_amount, bubble.currency)}
+                              </span>
+                            </>
+                          ) : (
+                            <strong>Customer identity unresolved</strong>
+                          )}
+                        </span>
+                      </Link>
+                      <button
+                        className="bubble-expand-btn"
+                        type="button"
+                        aria-expanded={expanded}
+                        aria-label={expanded ? "Collapse quick reply" : "Expand quick reply"}
+                        onClick={() => toggle(bubble)}
+                      >
+                        {bubble.state === "new" && <span className="bubble-dot" aria-label="New message" />}
+                        <span>{expanded ? "Hide" : "Quick reply"}</span>
+                      </button>
+                    </div>
+
+                    {bubble.last_message_preview && (
+                      <Link
+                        href={`/messages?thread=${encodeURIComponent(bubble.id)}`}
+                        className="bubble-preview-link"
+                        onClick={() => {
+                          if (bubble.state === "new") void setState(bubble.id, "seen");
+                        }}
+                      >
+                        {bubble.last_message_preview}
+                      </Link>
+                    )}
+
+                    {expanded && (
+                      <>
+                        <dl className="bubble-detail">
+                          <div>
+                            <dt>Last purchase</dt>
+                            <dd>{formatDate(bubble.last_purchase_date)}</dd>
+                          </div>
+                          <div>
+                            <dt>Message</dt>
+                            <dd>{formatDateTime(bubble.last_message_at)}</dd>
+                          </div>
+                          <div>
+                            <dt>Figures as of</dt>
+                            <dd>{formatDateTime(bubble.data_as_of)}</dd>
+                          </div>
+                        </dl>
+
+                        {(messages[bubble.id]?.length ?? 0) > 0 && (
+                          <div className="bubble-thread">
+                            {messages[bubble.id].slice(-3).map((msg) => (
+                              <div key={msg.id} className="bubble-msg">
+                                {msg.content && <p>{msg.content}</p>}
+                                {msg.attachments.map((att) => {
+                                  const blobUrl = att.media_url ? mediaUrls[att.media_url] : undefined;
+                                  return (
+                                    <div key={`${msg.id}-${att.index}`} className="bubble-media">
+                                      {att.type === "image" && blobUrl && (
+                                        <img src={blobUrl} alt={att.extracted_text || "Customer image"} />
+                                      )}
+                                      {att.type === "audio" && blobUrl && (
+                                        <audio controls src={blobUrl} />
+                                      )}
+                                      {att.type === "video" && blobUrl && (
+                                        <video controls src={blobUrl} />
+                                      )}
+                                      {att.extracted_text && (
+                                        <p className="muted">Transcript/OCR: {att.extracted_text}</p>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {bubble.channel === "messenger" && (
+                          <form className="bubble-reply-form" onSubmit={(e) => void sendReply(e, bubble.id)}>
+                            <label className="visually-hidden" htmlFor={`reply-${bubble.id}`}>
+                              Reply on Messenger
+                            </label>
+                            <input
+                              id={`reply-${bubble.id}`}
+                              type="text"
+                              placeholder="Reply on Messenger…"
+                              value={replyText}
+                              onChange={(e) => setReplyText(e.target.value)}
+                            />
+                            <button className="bubble-reply-send" type="submit" disabled={replyBusy}>
+                              {replyBusy ? "Sending…" : "Send"}
+                            </button>
+                          </form>
+                        )}
+                        {replyStatus && (
+                          <p className="muted" role="status">
+                            {replyStatus}
+                          </p>
+                        )}
+                      </>
+                    )}
+
+                    <div className="bubble-actions">
+                      {bubble.history_url && (
+                        <Link
+                          className="bubble-action"
+                          href={`/customer-genome/history?customer_id=${encodeURIComponent(bubble.customer.id)}`}
+                        >
+                          View history
+                        </Link>
+                      )}
+                      <Link
+                        className="bubble-action"
+                        href={`/customer-genome/product-interests?customer_id=${encodeURIComponent(
+                          bubble.customer.id,
+                        )}`}
+                      >
+                        Add to waiting list
+                      </Link>
+                      <button type="button" onClick={() => void setState(bubble.id, "dismissed")}>
+                        Dismiss
+                      </button>
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </div>
+        </>
       )}
     </aside>
   );

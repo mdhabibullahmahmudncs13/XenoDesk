@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { fetchApi } from "../lib/api";
+import { filterManagementNotifications } from "../lib/format";
 
 type PageItems = { items?: unknown[] };
 
@@ -46,7 +47,7 @@ export function Dashboard() {
       ),
       fetchApi<PageItems>("/api/v1/customer-genome/product-interests?limit=100"),
       fetchApi<PageItems>("/api/v1/creator-commerce/reviews/library?limit=100"),
-      fetchApi<{ count: number }>("/api/v1/notifications/unread-count"),
+      fetchApi<{ items: Array<{ kind: string }> }>("/api/v1/notifications?limit=200&unread_only=true"),
     ])
       .then(([sourcingData, buyers, waiting, reviewItems, unread]) => {
         if (!active) return;
@@ -54,7 +55,7 @@ export function Dashboard() {
         setRepeatBuyers(buyers.summary.total);
         setWaitingLists(waiting.items?.length ?? 0);
         setReviews(reviewItems.items?.length ?? 0);
-        setNotifications(unread.count);
+        setNotifications(filterManagementNotifications(unread.items ?? []).length);
       })
       .catch((reason: Error) => {
         if (active) setError(reason.message);

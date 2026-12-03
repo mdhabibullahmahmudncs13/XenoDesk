@@ -125,6 +125,9 @@ export function DemandChart({
         responsive: true,
         maintainAspectRatio: false,
         interaction: { mode: "index", intersect: false },
+        layout: {
+          padding: { top: 12, right: 8, bottom: 4, left: 4 },
+        },
         plugins: {
           legend: { display: false },
           tooltip: {
@@ -142,13 +145,11 @@ export function DemandChart({
           y: {
             min: 0,
             max: 100,
-            title: {
-              display: true,
-              text: "Relative interest (0–100)",
-            },
+            ticks: { stepSize: 25 },
+            title: { display: false },
           },
           x: {
-            ticks: { maxRotation: 45, autoSkip: true },
+            ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 8 },
           },
         },
       },
@@ -166,6 +167,7 @@ export function DemandChart({
 
   return (
     <figure className="mi-chart-figure">
+      <p className="mi-chart-subtitle">Relative interest (0–100)</p>
       <div className="mi-chart-canvas-wrap">
         <canvas
           ref={canvasRef}
