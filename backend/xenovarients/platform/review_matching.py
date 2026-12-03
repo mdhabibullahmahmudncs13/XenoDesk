@@ -24,6 +24,20 @@ class ReviewMatch:
     needs_assignment: bool = False
 
 
+def _effective_content(event: InboundMessageEvent) -> str:
+    """Combine plain text and extracted audio/image attachment text on an event."""
+    parts: list[str] = []
+    if event.content and event.content.strip():
+        parts.append(event.content.strip())
+    for item in getattr(event, "attachments", None) or []:
+        if not isinstance(item, dict):
+            continue
+        extracted = str(item.get("extracted_text") or "").strip()
+        if extracted:
+            parts.append(extracted)
+    return "\n".join(parts)
+
+
 async def match_review_reply(
     session: AsyncSession,
     *,
@@ -31,7 +45,7 @@ async def match_review_reply(
     event: InboundMessageEvent,
 ) -> ReviewMatch:
     """Match by reference token first, then by the customer's reply channel."""
-    content = event.content or ""
+    content = _effective_content(event)
     requests = list(
         (
             await session.execute(
@@ -77,14 +91,15 @@ async def _link(
     existing = await session.scalar(
         select(ReviewReply).where(ReviewReply.inbound_message_id == event.id)
     )
-    if existing is None and event.content:
+    content = _effective_content(event)
+    if existing is None and content:
         reply = ReviewReply(
             business_id=event.business_id,
             review_request_id=request.id,
             inbound_message_id=event.id,
             customer_id=request.customer_id,
             order_id=request.order_id,
-            content=event.content,
+            content=content,
             message_id=event.message_id or event.provider_event_id,
             channel=event.channel,
             received_at=event.received_at,

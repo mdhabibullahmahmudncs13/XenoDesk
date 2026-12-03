@@ -15,6 +15,7 @@ from uuid import UUID
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from xenovarients.core.security import decrypt_secret
 from xenovarients.jobs.runner import register
 from xenovarients.models.outbound import (
     OutboundMessage,
@@ -30,6 +31,7 @@ from xenovarients.platform.channels import MessengerAdapter, build_adapters
 from xenovarients.platform.eligibility import load_rules
 from xenovarients.platform.graph.copurchase import project_business_to_neo4j
 from xenovarients.platform.inbound_processing import process_pending_events
+from xenovarients.platform.meta_ads_sync import sync_own_ad_insights
 from xenovarients.platform.outbound import dispatch_batch
 from xenovarients.platform.restock import current_stock, refresh_inventory
 from xenovarients.platform.reviews import process_review_request
@@ -51,14 +53,10 @@ async def retry_delivery(session: AsyncSession, payload: dict[str, Any]) -> None
 
     adapters = build_adapters()
     business = await session.get(Business, UUID(str(business_id)))
-    if (
-        business is not None
-        and isinstance(business.settings, dict)
-        and business.settings.get("meta_page_access_token")
-    ):
-        adapters["messenger"] = MessengerAdapter(
-            page_access_token=str(business.settings["meta_page_access_token"])
-        )
+    if business is not None and isinstance(business.settings, dict):
+        token = decrypt_secret(business.settings.get("meta_page_access_token"))
+        if token:
+            adapters["messenger"] = MessengerAdapter(page_access_token=token)
     wanted: list[str] = payload.get("channels") or list(adapters)
 
     redis = _redis()
@@ -271,3 +269,12 @@ async def graph_projection(session: AsyncSession, payload: dict[str, Any]) -> No
     if business_id is None:
         raise ValueError("graph_projection needs a business_id in its payload.")
     await project_business_to_neo4j(session, business_id=UUID(str(business_id)))
+
+
+@register(JobType.ads_sync.value)
+async def ads_sync(session: AsyncSession, payload: dict[str, Any]) -> None:
+    """Pull read-only Meta ad insights for connected ad accounts."""
+    business_id = payload.get("business_id")
+    if business_id is None:
+        raise ValueError("ads_sync needs a business_id in its payload.")
+    await sync_own_ad_insights(session, business_id=UUID(str(business_id)))

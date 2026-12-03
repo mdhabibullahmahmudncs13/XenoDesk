@@ -29,6 +29,7 @@ class JobType(str, enum.Enum):
     source_sync = "source_sync"
     process_inbound = "process_inbound"
     graph_projection = "graph_projection"
+    ads_sync = "ads_sync"
 
 
 class JobState(str, enum.Enum):

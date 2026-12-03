@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from xenovarients.core.security import decrypt_secret
 from xenovarients.models.messaging import InboundMessageEvent
 from xenovarients.models.tenancy import Business
 from xenovarients.platform.bubbles import BubbleOutcome, process_inbound_event
@@ -31,6 +32,13 @@ class ProcessingReport:
     processed: int
     bubbles_created: int
     qualified: int
+
+
+def _page_token(business: Business | None) -> str | None:
+    if business is None or not isinstance(business.settings, dict):
+        return None
+    token = decrypt_secret(business.settings.get("meta_page_access_token"))
+    return token or None
 
 
 async def process_pending_events(
@@ -57,11 +65,7 @@ async def process_pending_events(
     qualified = 0
 
     business = await session.get(Business, business_id)
-    page_token = (
-        str(business.settings.get("meta_page_access_token") or "")
-        if business is not None and isinstance(business.settings, dict)
-        else ""
-    ) or None
+    page_token = _page_token(business)
 
     for event in events:
         await process_event_attachments(event, page_access_token=page_token)
@@ -92,11 +96,7 @@ async def process_one_event(
 ) -> BubbleOutcome:
     """Process one event and mark it done. Used by the job handler."""
     business = await session.get(Business, business_id)
-    page_token = (
-        str(business.settings.get("meta_page_access_token") or "")
-        if business is not None and isinstance(business.settings, dict)
-        else ""
-    ) or None
+    page_token = _page_token(business)
     await process_event_attachments(event, page_access_token=page_token)
     outcome = await process_inbound_event(
         session, business_id=business_id, event=event, redis=redis

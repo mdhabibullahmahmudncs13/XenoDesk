@@ -1,5 +1,6 @@
 """Password hashing and JWT issue/verify."""
 
+import base64
 import hashlib
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -8,6 +9,7 @@ from typing import Any
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
+from cryptography.fernet import Fernet, InvalidToken
 
 from xenovarients.core.config import get_settings
 
@@ -55,3 +57,27 @@ def decode_access_token(token: str) -> dict[str, Any]:
 def hash_payload(payload: str) -> str:
     """Stable hash of a payload — used for audit before/after hashes (no PII stored)."""
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _secret_cipher() -> Fernet:
+    key = hashlib.sha256(get_settings().jwt_secret.encode("utf-8")).digest()
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+def encrypt_secret(plaintext: str) -> str:
+    """Encrypt an integration credential at rest using Fernet derived from `JWT_SECRET`."""
+    token = _secret_cipher().encrypt(plaintext.encode("utf-8")).decode("ascii")
+    return f"enc:{token}"
+
+
+def decrypt_secret(stored: str | None) -> str:
+    """Decrypt an `enc:` or raw Fernet secret; pass through legacy plaintext values."""
+    if not stored:
+        return ""
+    raw = stored.removeprefix("enc:")
+    if stored.startswith("enc:") or stored.startswith("gAAAAA"):
+        try:
+            return _secret_cipher().decrypt(raw.encode("ascii")).decode("utf-8")
+        except InvalidToken:
+            return ""
+    return stored

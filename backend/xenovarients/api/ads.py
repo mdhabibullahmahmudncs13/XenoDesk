@@ -1,12 +1,9 @@
 """Creator Commerce ad intelligence, own-ad performance, and collaboration views."""
 
-import base64
-import hashlib
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -15,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from xenovarients.api.deps import Principal, get_tenant_session, require_admin, require_owner
 from xenovarients.api.errors import BadRequest, NotFound
 from xenovarients.core.config import get_settings
+from xenovarients.core.security import encrypt_secret
 from xenovarients.models.ads import AdAccountConnection, AdInsightSnapshot, CollaborationSuggestion
 from xenovarients.platform.ads import (
     is_stale,
@@ -22,13 +20,9 @@ from xenovarients.platform.ads import (
     passes_guard,
     rank_own_ads,
 )
+from xenovarients.platform.meta_ads_sync import sync_own_ad_insights
 
 router = APIRouter(prefix="/api/v1/creator-commerce", tags=["creator-commerce"])
-
-
-def _cipher() -> Fernet:
-    key = hashlib.sha256(get_settings().jwt_secret.encode()).digest()
-    return Fernet(base64.urlsafe_b64encode(key))
 
 
 class AdOut(BaseModel):
@@ -65,6 +59,12 @@ class ConnectionOut(BaseModel):
     external_account_id: str
     account_name: str | None
     scopes: list[str]
+
+
+class AdsSyncOut(BaseModel):
+    synced: int
+    accounts_checked: int
+    errors: list[str] = []
 
 
 class SuggestionOut(BaseModel):
@@ -123,6 +123,21 @@ async def list_ad_intelligence(
     return result
 
 
+@router.get("/ads/own/connections", response_model=list[ConnectionOut])
+async def list_own_ad_connections(
+    principal: Principal = Depends(require_admin),
+    session: AsyncSession = Depends(get_tenant_session),
+) -> list[ConnectionOut]:
+    rows = (
+        await session.execute(
+            select(AdAccountConnection)
+            .where(AdAccountConnection.business_id == principal.business_id)
+            .order_by(AdAccountConnection.created_at.desc())
+        )
+    ).scalars()
+    return [ConnectionOut.model_validate(row, from_attributes=True) for row in rows]
+
+
 @router.post("/ads/own/connections", response_model=ConnectionOut)
 async def connect_own_ad_account(
     body: ConnectionIn,
@@ -137,12 +152,45 @@ async def connect_own_ad_account(
         external_account_id=body.external_account_id,
         account_name=body.account_name,
         scopes=["ads_read"],
-        access_token_encrypted=_cipher().encrypt(body.access_token.encode()).decode(),
+        access_token_encrypted=encrypt_secret(body.access_token),
         connected_by_user_id=principal.user_id,
     )
     session.add(connection)
     await session.commit()
     return ConnectionOut.model_validate(connection, from_attributes=True)
+
+
+@router.delete("/ads/own/connections/{connection_id}", status_code=204)
+async def delete_own_ad_connection(
+    connection_id: uuid.UUID,
+    principal: Principal = Depends(require_owner),
+    session: AsyncSession = Depends(get_tenant_session),
+) -> None:
+    row = await session.scalar(
+        select(AdAccountConnection).where(
+            AdAccountConnection.id == connection_id,
+            AdAccountConnection.business_id == principal.business_id,
+        )
+    )
+    if row is None:
+        raise NotFound("Ad account connection not found.")
+    await session.delete(row)
+    await session.commit()
+
+
+@router.post("/ads/own/sync", response_model=AdsSyncOut)
+async def sync_own_ads(
+    principal: Principal = Depends(require_admin),
+    session: AsyncSession = Depends(get_tenant_session),
+) -> AdsSyncOut:
+    result = await sync_own_ad_insights(session, business_id=principal.business_id)
+    if result.synced:
+        await session.commit()
+    return AdsSyncOut(
+        synced=result.synced,
+        accounts_checked=result.accounts_checked,
+        errors=list(result.errors),
+    )
 
 
 @router.get("/ads/own/performance")

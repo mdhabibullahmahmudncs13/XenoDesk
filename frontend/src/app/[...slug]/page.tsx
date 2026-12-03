@@ -8,12 +8,14 @@ import { Tour } from "../../components/Tour";
 import { Dashboard } from "../../components/Dashboard";
 import { SourcingWorkspace } from "../../components/SourcingWorkspace";
 import { BatchPreview } from "../../components/BatchPreview";
+import { CreatorAdsWorkspace } from "../../components/CreatorAdsWorkspace";
 import { GenomeOverview } from "../../components/GenomeOverview";
 import { MetaBusinessSuite } from "../../components/MetaBusinessSuite";
 import { Notifications } from "../../components/Notifications";
 import { RepeatBuyers } from "../../components/RepeatBuyers";
 import { RestockEvents } from "../../components/RestockEvents";
 import { RestoreProduct } from "../../components/RestoreProduct";
+import { ReviewsWorkspace } from "../../components/ReviewsWorkspace";
 
 const screens: Record<string, { title: string; endpoint?: string; blocked?: boolean }> = {
   login: { title: "Sign in" },
@@ -57,25 +59,13 @@ const screens: Record<string, { title: string; endpoint?: string; blocked?: bool
     title: "Marketing cards",
     endpoint: "/api/v1/creator-commerce/reviews/library",
   },
-  "creator-commerce/ads": {
-    title: "Ads intelligence",
-    blocked: true,
-  },
-  "creator-commerce/ads/insights": { title: "Ads insights", blocked: true },
-  "creator-commerce/ads/own": {
-    title: "My ads performance",
-    blocked: true,
-  },
-  "creator-commerce/ads/performance": { title: "My ads performance", blocked: true },
-  "creator-commerce/collaborations": {
-    title: "Collaboration finder",
-    blocked: true,
-  },
-  "creator-commerce/influencers": {
-    title: "Influencer suggestions",
-    blocked: true,
-  },
-  "creator-commerce/collaborations/influencers": { title: "Influencer suggestions", blocked: true },
+  "creator-commerce/ads": { title: "Ads intelligence" },
+  "creator-commerce/ads/insights": { title: "Ads insights" },
+  "creator-commerce/ads/own": { title: "My ads performance" },
+  "creator-commerce/ads/performance": { title: "My ads performance" },
+  "creator-commerce/collaborations": { title: "Collaboration finder" },
+  "creator-commerce/influencers": { title: "Influencer suggestions" },
+  "creator-commerce/collaborations/influencers": { title: "Influencer suggestions" },
   "agent-workspace": {
     title: "Agent workspace",
     endpoint: "/api/v1/agent-workspace/faqs",
@@ -137,6 +127,27 @@ export default async function RoutedScreen({
   if (key === "notifications") return <Notifications />;
   if (key === "settings/integrations") return <MetaBusinessSuite />;
   if (key === "settings") return <MetaBusinessSuite showReviewLink />;
+  if (key === "creator-commerce/reviews" || key === "creator-commerce/reviews/detail") {
+    return <ReviewsWorkspace tab="library" />;
+  }
+  if (key === "creator-commerce/reviews/cards") return <ReviewsWorkspace tab="cards" />;
+  if (key === "creator-commerce/reviews/export") return <ReviewsWorkspace tab="export" />;
+  if (key === "creator-commerce/reviews/settings") return <ReviewsWorkspace tab="settings" />;
+  if (key === "creator-commerce/ads" || key === "creator-commerce/ads/insights") {
+    return <CreatorAdsWorkspace view="intelligence" />;
+  }
+  if (key === "creator-commerce/ads/own" || key === "creator-commerce/ads/performance") {
+    return <CreatorAdsWorkspace view="own" />;
+  }
+  if (key === "creator-commerce/collaborations") {
+    return <CreatorAdsWorkspace view="collaborations" />;
+  }
+  if (
+    key === "creator-commerce/influencers" ||
+    key === "creator-commerce/collaborations/influencers"
+  ) {
+    return <CreatorAdsWorkspace view="influencers" />;
+  }
   if (key === "customer-genome/repeat-buyers") return <RepeatBuyers />;
   if (
     key === "customer-genome/product-interests" ||

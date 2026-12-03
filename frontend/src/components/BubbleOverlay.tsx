@@ -1,14 +1,32 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { fetchApi, subscribeToEvents } from "../lib/api";
 import { formatDate, formatDateTime, formatMoney } from "../lib/format";
+
+type BubbleAttachment = {
+  index: number;
+  type: string;
+  mime_type: string | null;
+  status: string;
+  extracted_text: string | null;
+  media_url: string | null;
+};
+
+type BubbleMessage = {
+  id: string;
+  channel: string;
+  content: string | null;
+  received_at: string;
+  attachments: BubbleAttachment[];
+};
 
 type Bubble = {
   id: string;
   customer: { id: string; name: string | null; initials: string | null };
   is_returning_customer: boolean;
+  channel: string;
   state: string;
   previous_order_count: number;
   total_purchase_amount: string;
@@ -23,9 +41,64 @@ type Bubble = {
 
 type BubbleResponse = { items: Bubble[] };
 
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:8001";
+
 export function BubbleOverlay() {
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Record<string, BubbleMessage[]>>({});
+  const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
+  const [replyText, setReplyText] = useState("");
+  const [replyBusy, setReplyBusy] = useState(false);
+  const [replyStatus, setReplyStatus] = useState("");
+  const mediaUrlsRef = useRef<Record<string, string>>({});
+
+  useEffect(() => {
+    const urls = mediaUrlsRef.current;
+    return () => {
+      Object.values(urls).forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, []);
+
+  const loadBlobUrl = useCallback(async (apiPath: string) => {
+    if (mediaUrlsRef.current[apiPath]) return;
+    const token =
+      typeof window !== "undefined" ? window.localStorage.getItem("xenovarients_access_token") : null;
+    try {
+      const resp = await fetch(`${API_BASE}${apiPath}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: "include",
+      });
+      if (!resp.ok) return;
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      mediaUrlsRef.current[apiPath] = url;
+      setMediaUrls((prev) => ({ ...prev, [apiPath]: url }));
+    } catch {
+      // Non-blocking preview fetch
+    }
+  }, []);
+
+  const loadBubbleMessages = useCallback(
+    async (bubbleId: string) => {
+      try {
+        const list = await fetchApi<BubbleMessage[]>(
+          `/api/v1/customer-genome/returning-bubbles/${bubbleId}/messages`,
+        );
+        setMessages((prev) => ({ ...prev, [bubbleId]: list }));
+        for (const msg of list) {
+          for (const att of msg.attachments) {
+            if (att.media_url && (att.type === "image" || att.type === "audio" || att.type === "video")) {
+              void loadBlobUrl(att.media_url);
+            }
+          }
+        }
+      } catch {
+        // Non-blocking
+      }
+    },
+    [loadBlobUrl],
+  );
 
   const refresh = useCallback(async () => {
     try {
@@ -75,7 +148,37 @@ export function BubbleOverlay() {
       return;
     }
     setOpenId(bubble.id);
+    setReplyStatus("");
+    void loadBubbleMessages(bubble.id);
     if (bubble.state === "new") void setState(bubble.id, "seen");
+  }
+
+  async function sendReply(event: FormEvent<HTMLFormElement>, bubbleId: string) {
+    event.preventDefault();
+    const trimmed = replyText.trim();
+    if (!trimmed || replyBusy) return;
+    setReplyBusy(true);
+    setReplyStatus("");
+    try {
+      const res = await fetchApi<{ ok: boolean; error_code: string | null }>(
+        `/api/v1/customer-genome/returning-bubbles/${bubbleId}/reply`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ body: trimmed }),
+        },
+      );
+      if (res.ok) {
+        setReplyText("");
+        setReplyStatus("Reply sent to Messenger.");
+      } else {
+        setReplyStatus(res.error_code ?? "Unable to send Messenger reply.");
+      }
+    } catch (reason) {
+      setReplyStatus(reason instanceof Error ? reason.message : "Failed to send reply.");
+    } finally {
+      setReplyBusy(false);
+    }
   }
 
   if (bubbles.length === 0) return null;
@@ -115,20 +218,74 @@ export function BubbleOverlay() {
             {bubble.last_message_preview && <p>{bubble.last_message_preview}</p>}
 
             {open && (
-              <dl className="bubble-detail">
-                <div>
-                  <dt>Last purchase</dt>
-                  <dd>{formatDate(bubble.last_purchase_date)}</dd>
-                </div>
-                <div>
-                  <dt>Message</dt>
-                  <dd>{formatDateTime(bubble.last_message_at)}</dd>
-                </div>
-                <div>
-                  <dt>Figures as of</dt>
-                  <dd>{formatDateTime(bubble.data_as_of)}</dd>
-                </div>
-              </dl>
+              <>
+                <dl className="bubble-detail">
+                  <div>
+                    <dt>Last purchase</dt>
+                    <dd>{formatDate(bubble.last_purchase_date)}</dd>
+                  </div>
+                  <div>
+                    <dt>Message</dt>
+                    <dd>{formatDateTime(bubble.last_message_at)}</dd>
+                  </div>
+                  <div>
+                    <dt>Figures as of</dt>
+                    <dd>{formatDateTime(bubble.data_as_of)}</dd>
+                  </div>
+                </dl>
+
+                {(messages[bubble.id]?.length ?? 0) > 0 && (
+                  <div className="bubble-thread">
+                    {messages[bubble.id].slice(-3).map((msg) => (
+                      <div key={msg.id} className="bubble-msg">
+                        {msg.content && <p>{msg.content}</p>}
+                        {msg.attachments.map((att) => {
+                          const blobUrl = att.media_url ? mediaUrls[att.media_url] : undefined;
+                          return (
+                            <div key={`${msg.id}-${att.index}`} className="bubble-media">
+                              {att.type === "image" && blobUrl && (
+                                <img src={blobUrl} alt={att.extracted_text || "Customer image"} />
+                              )}
+                              {att.type === "audio" && blobUrl && (
+                                <audio controls src={blobUrl} />
+                              )}
+                              {att.type === "video" && blobUrl && (
+                                <video controls src={blobUrl} />
+                              )}
+                              {att.extracted_text && (
+                                <p className="muted">Transcript/OCR: {att.extracted_text}</p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {bubble.channel === "messenger" && (
+                  <form className="bubble-reply-form" onSubmit={(e) => void sendReply(e, bubble.id)}>
+                    <label className="visually-hidden" htmlFor={`reply-${bubble.id}`}>
+                      Reply on Messenger
+                    </label>
+                    <input
+                      id={`reply-${bubble.id}`}
+                      type="text"
+                      placeholder="Reply on Messenger…"
+                      value={replyText}
+                      onChange={(e) => setReplyText(e.target.value)}
+                    />
+                    <button className="secondary-action" type="submit" disabled={replyBusy}>
+                      {replyBusy ? "Sending…" : "Send"}
+                    </button>
+                  </form>
+                )}
+                {replyStatus && (
+                  <p className="muted" role="status">
+                    {replyStatus}
+                  </p>
+                )}
+              </>
             )}
 
             <div className="bubble-actions">

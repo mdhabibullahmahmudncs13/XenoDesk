@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from xenovarients.api.deps import Principal, get_tenant_session, require_admin
 from xenovarients.api.errors import NotFound
 from xenovarients.core.config import get_settings
+from xenovarients.core.security import decrypt_secret, encrypt_secret
 from xenovarients.models.tenancy import Business
 from xenovarients.platform import audit
 from xenovarients.platform.audit import AuditAction
@@ -80,7 +81,9 @@ def _build_meta_out(business: Business) -> MetaIntegrationOut:
     cfg = dict(business.settings) if isinstance(business.settings, dict) else {}
     app_secret = business.webhook_secret or settings.meta_app_secret or ""
     verify_token = str(cfg.get("meta_verify_token") or settings.meta_verify_token or "")
-    page_token = str(cfg.get("meta_page_access_token") or settings.meta_page_access_token or "")
+    page_token = decrypt_secret(cfg.get("meta_page_access_token")) or (
+        settings.meta_page_access_token or ""
+    )
     has_secret = bool(app_secret)
     has_verify = bool(verify_token)
     has_page = bool(page_token)
@@ -145,7 +148,7 @@ async def save_meta_integration(
     if body.meta_verify_token:
         cfg["meta_verify_token"] = body.meta_verify_token
     if body.meta_page_access_token:
-        cfg["meta_page_access_token"] = body.meta_page_access_token
+        cfg["meta_page_access_token"] = encrypt_secret(body.meta_page_access_token)
     if body.meta_app_secret:
         business.webhook_secret = body.meta_app_secret
 
@@ -176,7 +179,9 @@ async def test_meta_integration(
     business = await _load_business(session, principal, for_update=True)
     settings = get_settings()
     cfg: dict[str, Any] = dict(business.settings) if isinstance(business.settings, dict) else {}
-    token = str(cfg.get("meta_page_access_token") or settings.meta_page_access_token or "")
+    token = decrypt_secret(cfg.get("meta_page_access_token")) or (
+        settings.meta_page_access_token or ""
+    )
     if not token:
         return MetaTestOut(
             ok=False,

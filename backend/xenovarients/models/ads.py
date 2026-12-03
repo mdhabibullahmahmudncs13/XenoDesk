@@ -106,7 +106,7 @@ class AdAccountConnection(Base, TenantScopedMixin, TimestampMixin):
     access_token_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
     token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     connected_by_user_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
 
 
