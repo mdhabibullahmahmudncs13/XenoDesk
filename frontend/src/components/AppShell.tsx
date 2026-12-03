@@ -23,6 +23,7 @@ const groups = [
   {
     label: "Customer Genome",
     links: [
+      { label: "Overview & graph", href: "/customer-genome" },
       { label: "Repeat buyers", href: "/customer-genome/repeat-buyers" },
       { label: "Restore product", href: "/customer-genome/product-interests" },
       { label: "Restock events", href: "/customer-genome/restock-events" },
