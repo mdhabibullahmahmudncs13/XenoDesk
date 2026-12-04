@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
+import Link from "next/link";
 import { setAccessToken } from "../lib/api";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "http://localhost:8001";
@@ -39,7 +40,16 @@ export function SignupForm() {
 
   return (
     <section className="auth-card" aria-labelledby="signup-title">
-      <p className="eyebrow">XENODESK</p>
+      <Link className="auth-brand" href="/" aria-label="XenoDesk home">
+        <img
+          className="auth-brand-logo"
+          src="/brand/xenodesk-logo.png"
+          alt="XenoDesk"
+          width={142}
+          height={36}
+          decoding="async"
+        />
+      </Link>
       <h1 id="signup-title">Create your workspace</h1>
       <p className="muted">The account creator becomes the business owner.</p>
       <form onSubmit={submit} className="auth-form">

@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import { clearAccessToken, fetchApi, subscribeToEvents } from "../lib/api";
 import { filterManagementNotifications } from "../lib/format";
+import { ThemeToggle } from "./ThemeToggle";
 
 type UserMe = {
   role: string;
@@ -293,7 +294,25 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
             onFocus={(e) => showRailTooltip("XenoDesk Home", e.currentTarget)}
             onBlur={hideRailTooltip}
           >
-            {isShrunk ? <span className="brand-mark">XD</span> : <span className="brand-wordmark">XENODESK</span>}
+            {isShrunk ? (
+              <img
+                className="brand-mark-img"
+                src="/brand/xenodesk-mark.png"
+                alt="XenoDesk"
+                width={36}
+                height={36}
+                decoding="async"
+              />
+            ) : (
+              <img
+                className="brand-logo"
+                src="/brand/xenodesk-logo.png"
+                alt="XenoDesk"
+                width={142}
+                height={36}
+                decoding="async"
+              />
+            )}
           </Link>
           <div className="sidebar-header-actions">
             {isShrunk ? (
@@ -468,6 +487,7 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
               <span>Notifications</span>
               {unreadNotifications > 0 && <span className="notif-badge">{unreadNotifications}</span>}
             </Link>
+            <ThemeToggle className="topbar-pill-btn theme-toggle-btn" />
             <button type="button" onClick={() => { clearAccessToken(); router.replace("/login"); }}>
               Sign out
             </button>

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Menu, X } from "lucide-react";
+import { ThemeToggle } from "../ThemeToggle";
 import { siteCopy } from "./content";
 
 const SECTION_IDS = ["features", "how-it-works", "pricing", "faq"] as const;
@@ -95,17 +96,14 @@ export function Navbar() {
       <header className={stuck ? "lnav-header is-stuck" : "lnav-header"}>
         <div className="lnav-inner">
           <Link className="lnav-brand" href="/" aria-label="XenoDesk home">
-            <span className="lnav-mark" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="18" height="18" focusable="false">
-                <path
-                  d="M6 6L18 18M18 6L6 18"
-                  stroke="currentColor"
-                  strokeWidth="2.8"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </span>
-            <span>{siteCopy.brand}</span>
+            <img
+              className="lnav-logo"
+              src="/brand/xenodesk-logo.png"
+              alt="XenoDesk"
+              width={142}
+              height={36}
+              decoding="async"
+            />
           </Link>
 
           <nav className="lnav-links" aria-label="Primary navigation">
@@ -128,6 +126,7 @@ export function Navbar() {
           </nav>
 
           <div className="lnav-actions">
+            <ThemeToggle className="lnav-theme-btn theme-toggle-btn" />
             {authenticated ? (
               <Link className="primary-action lnav-cta" href="/dashboard">
                 Go to dashboard
@@ -165,17 +164,32 @@ export function Navbar() {
         onClick={handleBackdropClick}
       >
         <div className="lnav-drawer-head">
-          <p id="mobile-nav-title" className="lnav-drawer-title">
-            {siteCopy.brand}
-          </p>
-          <button
-            className="lnav-drawer-close"
-            type="button"
-            aria-label="Close navigation menu"
-            onClick={closeMenu}
-          >
-            <X size={20} aria-hidden="true" />
-          </button>
+          <Link className="lnav-brand" href="/" onClick={closeMenu}>
+            <img
+              className="lnav-drawer-logo"
+              src="/brand/xenodesk-logo.png"
+              alt="XenoDesk"
+              width={126}
+              height={32}
+              loading="lazy"
+              fetchPriority="low"
+              decoding="async"
+            />
+            <span id="mobile-nav-title" className="sr-only">
+              {siteCopy.brand}
+            </span>
+          </Link>
+          <div className="lnav-drawer-head-actions">
+            <ThemeToggle className="lnav-drawer-close theme-toggle-btn" />
+            <button
+              className="lnav-drawer-close"
+              type="button"
+              aria-label="Close navigation menu"
+              onClick={closeMenu}
+            >
+              <X size={20} aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         <nav aria-label="Mobile navigation">

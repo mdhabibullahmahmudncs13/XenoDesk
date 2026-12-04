@@ -112,7 +112,7 @@ export function CoPurchaseGraph({ refreshTrigger = 0 }: { refreshTrigger?: numbe
 
     const linkSelection = svg
       .append("g")
-      .attr("stroke", "#868685")
+      .attr("stroke", "var(--line)")
       .attr("stroke-opacity", 0.7)
       .selectAll("line")
       .data(links)
@@ -130,8 +130,8 @@ export function CoPurchaseGraph({ refreshTrigger = 0 }: { refreshTrigger?: numbe
     nodeSelection
       .append("circle")
       .attr("r", radiusOf)
-      .attr("fill", "#9fe870")
-      .attr("stroke", "#0e0f0c")
+      .attr("fill", "var(--brand)")
+      .attr("stroke", "var(--ink)")
       .attr("stroke-width", 1.5);
 
     nodeSelection
@@ -142,9 +142,9 @@ export function CoPurchaseGraph({ refreshTrigger = 0 }: { refreshTrigger?: numbe
       .attr("text-anchor", "middle")
       .attr("font-size", "12px")
       .attr("font-weight", "600")
-      .attr("fill", "#0e0f0c")
+      .attr("fill", "var(--ink)")
       .attr("paint-order", "stroke")
-      .attr("stroke", "#fafcfa")
+      .attr("stroke", "var(--surface-subtle)")
       .attr("stroke-width", 4)
       .attr("stroke-linejoin", "round");
 
