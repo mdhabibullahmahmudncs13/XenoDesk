@@ -63,7 +63,16 @@ export function AuthForm() {
   return (
     <main className="auth-page">
       <section className="auth-card" aria-labelledby="login-title">
-        <p className="eyebrow">XENODESK</p>
+        <Link className="auth-brand" href="/" aria-label="XenoDesk home">
+          <img
+            className="auth-brand-logo"
+            src="/brand/xenodesk-logo.png"
+            alt="XenoDesk"
+            width={142}
+            height={36}
+            decoding="async"
+          />
+        </Link>
         <h1 id="login-title">Sign in</h1>
         <p className="muted">Use your business account to access the workspace.</p>
         <form onSubmit={submit} className="auth-form" aria-busy={busy}>

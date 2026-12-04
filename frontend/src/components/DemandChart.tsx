@@ -100,6 +100,20 @@ export function DemandChart({
     const canvas = canvasRef.current;
     if (!canvas || normalized.labels.length === 0) return;
 
+    const readThemeColors = () => {
+      const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.content;
+      const isDark =
+        meta === "dark" ||
+        (meta !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      return {
+        accent: isDark ? "#9fe870" : "#1c6b33",
+        muted: isDark ? "#a3aba0" : "#454745",
+        grid: isDark ? "#282f26" : "#dfe4d8",
+      };
+    };
+
+    const colors = readThemeColors();
+
     chartRef.current?.destroy();
     chartRef.current = new Chart(canvas, {
       type: "line",
@@ -109,9 +123,9 @@ export function DemandChart({
           {
             label: "Relative interest (0–100)",
             data: normalized.values,
-            borderColor: "#1c6b33",
-            backgroundColor: "rgba(159, 232, 112, 0.25)",
-            pointBackgroundColor: "#1c6b33",
+            borderColor: colors.accent,
+            backgroundColor: "rgba(159, 232, 112, 0.22)",
+            pointBackgroundColor: colors.accent,
             pointRadius: 3,
             pointHoverRadius: 5,
             borderWidth: 2,
@@ -125,6 +139,9 @@ export function DemandChart({
         responsive: true,
         maintainAspectRatio: false,
         interaction: { mode: "index", intersect: false },
+        layout: {
+          padding: { top: 12, right: 8, bottom: 4, left: 4 },
+        },
         plugins: {
           legend: { display: false },
           tooltip: {
@@ -142,19 +159,41 @@ export function DemandChart({
           y: {
             min: 0,
             max: 100,
-            title: {
-              display: true,
-              text: "Relative interest (0–100)",
-            },
+            ticks: { stepSize: 25, color: colors.muted },
+            grid: { color: colors.grid },
+            title: { display: false },
           },
           x: {
-            ticks: { maxRotation: 45, autoSkip: true },
+            ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 8, color: colors.muted },
+            grid: { color: colors.grid },
           },
         },
       },
     });
 
+    const syncChartTheme = () => {
+      const chart = chartRef.current;
+      if (!chart) return;
+      const next = readThemeColors();
+      const dataset = chart.data.datasets[0];
+      if (dataset) {
+        dataset.borderColor = next.accent;
+        dataset.pointBackgroundColor = next.accent;
+      }
+      if (chart.options.scales?.y?.ticks) chart.options.scales.y.ticks.color = next.muted;
+      if (chart.options.scales?.y?.grid) chart.options.scales.y.grid.color = next.grid;
+      if (chart.options.scales?.x?.ticks) chart.options.scales.x.ticks.color = next.muted;
+      if (chart.options.scales?.x?.grid) chart.options.scales.x.grid.color = next.grid;
+      chart.update("none");
+    };
+
+    const mql = window.matchMedia("(prefers-color-scheme: dark)");
+    window.addEventListener("color-scheme-change", syncChartTheme);
+    mql.addEventListener("change", syncChartTheme);
+
     return () => {
+      window.removeEventListener("color-scheme-change", syncChartTheme);
+      mql.removeEventListener("change", syncChartTheme);
       chartRef.current?.destroy();
       chartRef.current = null;
     };
@@ -166,6 +205,7 @@ export function DemandChart({
 
   return (
     <figure className="mi-chart-figure">
+      <p className="mi-chart-subtitle">Relative interest (0–100)</p>
       <div className="mi-chart-canvas-wrap">
         <canvas
           ref={canvasRef}

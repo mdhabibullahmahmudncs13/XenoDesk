@@ -7,11 +7,13 @@ import { HowItWorks } from "./landing/HowItWorks";
 import { Navbar } from "./landing/Navbar";
 import { Pricing } from "./landing/Pricing";
 import { SafetySection } from "./landing/SafetySection";
+import { ScrollReveal } from "./landing/ScrollReveal";
 import { TrustStrip } from "./landing/TrustStrip";
 
 export function LandingPage() {
   return (
     <div className="landing-root">
+      <ScrollReveal />
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>

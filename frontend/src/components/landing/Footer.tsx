@@ -8,18 +8,16 @@ export function Footer() {
       <div className="l-container">
         <div className="l-footer-top">
           <div className="l-footer-brand">
-            <Link className="lnav-brand" href="/">
-              <span className="lnav-mark" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="18" height="18" focusable="false">
-                  <path
-                    d="M6 6L18 18M18 6L6 18"
-                    stroke="currentColor"
-                    strokeWidth="2.8"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              </span>
-              <span>{siteCopy.brand}</span>
+            <Link className="lnav-brand" href="/" aria-label="XenoDesk home">
+              <img
+                className="lnav-logo"
+                src="/brand/xenodesk-logo.png"
+                alt="XenoDesk"
+                width={142}
+                height={36}
+                loading="lazy"
+                decoding="async"
+              />
             </Link>
             <p className="l-footer-tagline">{siteCopy.footer.tagline}</p>
             <span className="l-roadmap-pill">{siteCopy.footer.roadmapBadge}</span>

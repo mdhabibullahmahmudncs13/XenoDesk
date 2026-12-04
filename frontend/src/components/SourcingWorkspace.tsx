@@ -895,27 +895,30 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
   if (view === "research") {
     return (
       <section className="screen" aria-labelledby="research-title">
-        <div className="screen-heading">
-          <div>
-            <p className="eyebrow">SOURCING WORKSPACE</p>
-            <h1 id="research-title">Market Intelligence</h1>
-            <p className="muted">Demand, competition and BDT prices read from free public sources. Every figure shows its source and how much data stands behind it.</p>
+        <div className="mi-top">
+          <div className="screen-heading mi-screen-heading">
+            <div>
+              <p className="eyebrow">SOURCING WORKSPACE</p>
+              <h1 id="research-title">Market Intelligence</h1>
+              <p className="muted">Demand, competition and BDT prices read from free public sources. Every figure shows its source and how much data stands behind it.</p>
+            </div>
           </div>
+          <form className="mi-research-form" onSubmit={runResearch}>
+            <label className="mi-research-field" htmlFor="research-idea">
+              <span>Product idea</span>
+              <input
+                id="research-idea"
+                value={keyword}
+                onChange={(event) => setKeyword(event.target.value)}
+                placeholder="e.g. wireless earbuds"
+                autoComplete="off"
+              />
+            </label>
+            <button className="primary-action mi-research-submit" type="submit" disabled={busy || !keyword.trim()}>
+              {busy ? "Reading sources…" : "Run research"}
+            </button>
+          </form>
         </div>
-        <form className="research-form" onSubmit={runResearch}>
-          <label htmlFor="research-idea">Product idea
-            <input
-              id="research-idea"
-              value={keyword}
-              onChange={(event) => setKeyword(event.target.value)}
-              placeholder="e.g. wireless earbuds"
-              autoComplete="off"
-            />
-          </label>
-          <button className="primary-action" type="submit" disabled={busy || !keyword.trim()}>
-            {busy ? "Reading sources…" : "Run research"}
-          </button>
-        </form>
         {message && <p className="error-text" role="status">{message}</p>}
         {!loaded || busy ? (
           <div className="state-card" role="status">
