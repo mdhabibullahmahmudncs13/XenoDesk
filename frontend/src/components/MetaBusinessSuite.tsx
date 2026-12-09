@@ -17,8 +17,16 @@ type MetaIntegration = {
   verify_token_hint: string | null;
   webhook_path: string;
   webhook_base_url?: string | null;
+  oauth_ready?: boolean;
+  oauth_redirect_uri?: string | null;
+  pending_page_count?: number;
   supported_media: string[];
   updated_at: string | null;
+};
+
+type MetaPageOption = {
+  id: string;
+  name: string;
 };
 
 type MetaTestResult = {
@@ -58,6 +66,8 @@ export function MetaBusinessSuite({ showReviewLink = false }: { showReviewLink?:
   const [copied, setCopied] = useState(false);
   const [copiedVerify, setCopiedVerify] = useState(false);
   const [publicBaseOverride, setPublicBaseOverride] = useState("");
+  const [connectingOAuth, setConnectingOAuth] = useState(false);
+  const [pendingPages, setPendingPages] = useState<MetaPageOption[]>([]);
 
   async function loadConfig() {
     setLoading(true);
@@ -72,6 +82,12 @@ export function MetaBusinessSuite({ showReviewLink = false }: { showReviewLink?:
       if (data.webhook_base_url) {
         setPublicBaseOverride((current) => current || data.webhook_base_url || "");
       }
+      if ((data.pending_page_count ?? 0) > 0) {
+        const pages = await fetchApi<MetaPageOption[]>("/api/v1/integrations/meta/oauth/pages");
+        setPendingPages(pages);
+      } else {
+        setPendingPages([]);
+      }
     } catch (reason) {
       setLoadError(reason instanceof Error ? reason.message : "Unable to load Meta settings.");
     } finally {
@@ -81,7 +97,64 @@ export function MetaBusinessSuite({ showReviewLink = false }: { showReviewLink?:
 
   useEffect(() => {
     void loadConfig();
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const err = params.get("meta_error");
+      if (err) setFormError(err);
+      if (params.get("meta_connected") === "1") {
+        setStatusMessage("Facebook Page connected and subscribed to Messenger.");
+      }
+      if (params.get("meta_select_page") === "1") {
+        setStatusMessage("Select which Facebook Page to connect below.");
+      }
+    }
   }, []);
+
+  async function handleOneClickConnect() {
+    if (connectingOAuth) return;
+    if (!meta?.oauth_ready) {
+      setFormError(
+        "One-click connect needs META_APP_ID and META_APP_SECRET in backend/.env (or saved in Manual / Advanced setup below).",
+      );
+      return;
+    }
+    setConnectingOAuth(true);
+    setFormError("");
+    setStatusMessage("");
+    try {
+      const res = await fetchApi<{ authorize_url: string }>("/api/v1/integrations/meta/oauth/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          return_origin: typeof window !== "undefined" ? window.location.origin : undefined,
+        }),
+      });
+      window.location.href = res.authorize_url;
+    } catch (reason) {
+      setFormError(reason instanceof Error ? reason.message : "Could not start Meta OAuth.");
+      setConnectingOAuth(false);
+    }
+  }
+
+  async function handleSelectPendingPage(pageIdToConnect: string) {
+    setSaving(true);
+    setFormError("");
+    setStatusMessage("");
+    try {
+      const updated = await fetchApi<MetaIntegration>("/api/v1/integrations/meta/oauth/select-page", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ page_id: pageIdToConnect }),
+      });
+      setMeta(updated);
+      setPendingPages([]);
+      setStatusMessage("Facebook Page connected and subscribed to Messenger.");
+    } catch (reason) {
+      setFormError(reason instanceof Error ? reason.message : "Could not connect selected Page.");
+    } finally {
+      setSaving(false);
+    }
+  }
 
   const origin = (
     process.env.NEXT_PUBLIC_API_BASE ||
@@ -260,6 +333,85 @@ export function MetaBusinessSuite({ showReviewLink = false }: { showReviewLink?:
               </ul>
             </div>
 
+            <div className="data-card">
+              <div className="meta-status-header">
+                <div>
+                  <h2>Quick Connect — Meta Business Suite</h2>
+                  <p className="muted">
+                    Log in with Facebook to automatically link your Page, save your Page Access
+                    Token, and subscribe to Messenger events.
+                  </p>
+                </div>
+                <button
+                  className="primary-action"
+                  type="button"
+                  disabled={connectingOAuth}
+                  onClick={() => void handleOneClickConnect()}
+                >
+                  {connectingOAuth
+                    ? "Redirecting to Meta…"
+                    : meta.connected
+                      ? "Reconnect with Meta"
+                      : "Connect with Meta Business Suite"}
+                </button>
+              </div>
+              {!meta.oauth_ready && (
+                <p className="muted" style={{ marginTop: "0.75rem" }}>
+                  Ask your workspace administrator to set <code>META_APP_ID</code> and{" "}
+                  <code>META_APP_SECRET</code> on the server to enable one-click connect.
+                </p>
+              )}
+              {meta.oauth_redirect_uri && (
+                <p className="muted" style={{ marginTop: "0.5rem", fontSize: "12px" }}>
+                  OAuth Redirect URI (add once in Meta App → Facebook Login → Settings):{" "}
+                  <code>{meta.oauth_redirect_uri}</code>
+                </p>
+              )}
+              {pendingPages.length > 0 && (
+                <div style={{ marginTop: "1rem" }}>
+                  <strong>Choose a Facebook Page to connect:</strong>
+                  <ul className="meta-checklist" style={{ marginTop: "0.5rem" }}>
+                    {pendingPages.map((p) => (
+                      <li key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
+                        <span>{p.name} ({p.id})</span>
+                        <button
+                          className="secondary-action"
+                          type="button"
+                          disabled={saving}
+                          onClick={() => void handleSelectPendingPage(p.id)}
+                        >
+                          {saving ? "Connecting…" : "Connect Page"}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+
+            <div aria-live="polite" className="meta-feedback">
+              {statusMessage && (
+                <p className="cg-success" role="status">
+                  {statusMessage}
+                </p>
+              )}
+              {testResult?.ok && (
+                <p className="cg-success" role="status">
+                  {testResult.detail}
+                </p>
+              )}
+              {formError && (
+                <p className="state-card error" role="alert">
+                  {formError}
+                </p>
+              )}
+            </div>
+
+            <details className="data-card">
+              <summary style={{ cursor: "pointer", fontWeight: 700, fontSize: "16px" }}>
+                Manual / Advanced setup (Webhook URL &amp; custom credentials)
+              </summary>
+              <div style={{ marginTop: "1.25rem", display: "grid", gap: "1.25rem" }}>
             <div className="data-card">
               <h2>Step 1 — Copy Webhook URL &amp; Verify Token into Meta for Developers</h2>
               <p className="muted">
@@ -598,25 +750,10 @@ export function MetaBusinessSuite({ showReviewLink = false }: { showReviewLink?:
                   )}
                 </div>
 
-                <div aria-live="polite" className="meta-feedback">
-                  {statusMessage && (
-                    <p className="cg-success" role="status">
-                      {statusMessage}
-                    </p>
-                  )}
-                  {testResult?.ok && (
-                    <p className="cg-success" role="status">
-                      {testResult.detail}
-                    </p>
-                  )}
-                  {formError && (
-                    <p className="state-card error" role="alert">
-                      {formError}
-                    </p>
-                  )}
-                </div>
               </form>
             </div>
+              </div>
+            </details>
           </div>
         )
       )}

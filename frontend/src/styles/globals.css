@@ -1154,7 +1154,7 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; background: r
 .mi-research-submit:disabled { opacity: .6; cursor: not-allowed; }
 .research-form { margin-bottom: 24px; }
 .research-form .primary-action { justify-self: start; border: 0; cursor: pointer; }
-.research-form .primary-action:disabled { opacity: .6; cursor: not-allowed; }
+.primary-action:disabled, .research-form .primary-action:disabled { opacity: .6; cursor: not-allowed; }
 .mi { width: 100%; min-width: 0; }
 .mi-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 18px; color: var(--muted); font-size: 14px; }
 .mi-meta strong { color: var(--ink); }
