@@ -55,3 +55,23 @@ class MarketListing:
     location: str | None = None
     in_stock: bool = True
     url: str | None = None
+
+
+@dataclass(frozen=True)
+class FacebookAdItem:
+    """One active ad record from Meta's Ad Library API."""
+
+    ad_id: str
+    page_id: str | None = None
+    page_name: str | None = None
+    created_at: str | None = None
+    snapshot_url: str | None = None
+    platforms: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class FacebookAdSummary:
+    """Collection of active Meta Ad Library ads for a keyword in Bangladesh."""
+
+    ads: tuple[FacebookAdItem, ...] = ()
+    source_url: str = ""

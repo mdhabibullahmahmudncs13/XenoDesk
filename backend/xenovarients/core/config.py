@@ -84,6 +84,8 @@ class Settings(BaseSettings):
     meta_app_id: str | None = None
     meta_verify_token: str | None = None
     meta_page_access_token: str | None = None
+    meta_ad_library_token: str | None = None
+    public_webhook_base_url: str | None = None
     inbound_media_storage_dir: str = "/tmp/xenodesk-inbound-media"
     inbound_media_max_bytes: int = 25 * 1024 * 1024
     inbound_media_timeout_seconds: float = 20.0

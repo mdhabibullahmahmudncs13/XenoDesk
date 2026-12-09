@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from xenovarients.api.deps import Principal, get_tenant_session, require_admin
-from xenovarients.api.errors import NotFound
+from xenovarients.api.errors import BadRequest, NotFound
 from xenovarients.core.config import get_settings
 from xenovarients.core.security import decrypt_secret, encrypt_secret
 from xenovarients.models.tenancy import Business
@@ -36,13 +36,13 @@ _META_SETTING_KEYS = (
 class MetaIntegrationIn(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
-    meta_business_id: str | None = Field(default=None, max_length=128)
-    meta_page_id: str | None = Field(default=None, max_length=128)
+    meta_business_id: str | None = Field(default=None, max_length=255)
+    meta_page_id: str | None = Field(default=None, max_length=255)
     meta_page_name: str | None = Field(default=None, max_length=255)
-    meta_app_id: str | None = Field(default=None, max_length=128)
+    meta_app_id: str | None = Field(default=None, max_length=255)
     meta_app_secret: str | None = Field(default=None, max_length=255)
     meta_verify_token: str | None = Field(default=None, max_length=255)
-    meta_page_access_token: str | None = Field(default=None, max_length=1024)
+    meta_page_access_token: str | None = Field(default=None, max_length=4096)
 
 
 class MetaIntegrationOut(BaseModel):
@@ -57,6 +57,7 @@ class MetaIntegrationOut(BaseModel):
     meta_app_id: str | None = None
     verify_token_hint: str | None = None
     webhook_path: str
+    webhook_base_url: str | None = None
     supported_media: list[str]
     updated_at: str | None = None
 
@@ -99,6 +100,7 @@ def _build_meta_out(business: Business) -> MetaIntegrationOut:
         meta_app_id=cfg.get("meta_app_id") or settings.meta_app_id,
         verify_token_hint=_mask_token(verify_token),
         webhook_path=f"/webhooks/messaging/messenger/{business.id}",
+        webhook_base_url=(settings.public_webhook_base_url or "").strip().rstrip("/") or None,
         supported_media=["text", "image", "audio", "video"],
         updated_at=cfg.get("meta_updated_at"),
     )
@@ -150,6 +152,11 @@ async def save_meta_integration(
     if body.meta_page_access_token:
         cfg["meta_page_access_token"] = encrypt_secret(body.meta_page_access_token)
     if body.meta_app_secret:
+        if body.meta_app_secret.startswith("EAA"):
+            raise BadRequest(
+                "Meta App Secret looks like an Access Token (starts with 'EAA'). "
+                "Paste your App Secret from Meta App Dashboard -> App settings -> Basic."
+            )
         business.webhook_secret = body.meta_app_secret
 
     cfg["meta_updated_at"] = datetime.now(UTC).isoformat()

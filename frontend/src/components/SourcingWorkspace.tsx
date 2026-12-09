@@ -57,6 +57,29 @@ type Quality = { score: number; label: string; reasons?: string[] };
 
 type MarketPanel = { available: boolean; reason?: string; quality: Quality };
 
+type MarketExampleListing = {
+  listing_id: string;
+  title: string;
+  url: string | null;
+  price_bdt: number | null;
+  original_price_bdt: number | null;
+  units_sold: number | null;
+  reviews: number | null;
+  rating: number | null;
+  seller_name: string | null;
+  location: string | null;
+  in_stock: boolean;
+};
+
+type MarketDemandSegment = {
+  label: string;
+  listing_count: number;
+  total_units_sold: number | null;
+  total_reviews: number | null;
+  median_price_bdt: number | null;
+  examples: MarketExampleListing[];
+};
+
 type MarketSnapshot = {
   keyword: string;
   captured_at: string;
@@ -73,6 +96,7 @@ type MarketSnapshot = {
     seasonality?: { label: string; ratio: number | null };
     regions?: { region: string; index: number }[];
     related_queries?: { query: string }[];
+    rising_queries?: { query: string }[];
     series?: { month: string; index: number }[];
     window?: { months: number; from: string; to: string };
   };
@@ -98,6 +122,28 @@ type MarketSnapshot = {
     sample?: number;
     outliers_removed?: number;
     basis?: string;
+  };
+  high_demand?: {
+    available: boolean;
+    reason?: string;
+    segments?: MarketDemandSegment[];
+    top_listings?: MarketExampleListing[];
+  };
+  facebook?: {
+    available: boolean;
+    reason?: string;
+    ad_library_url?: string;
+    active_ads_sampled?: number;
+    advertiser_count?: number;
+    top_advertisers?: { page_name: string; ad_count: number }[];
+    platforms?: Record<string, number>;
+    recent_ads?: {
+      ad_id: string;
+      page_name: string | null;
+      created_at: string | null;
+      snapshot_url: string | null;
+      platforms: string[];
+    }[];
   };
   risks: { id: string; label: string; level: string; detail: string }[];
   sources: { id: string; label: string; status: string; detail: string; url: string }[];
@@ -613,9 +659,12 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
     }
   }
 
-  async function runResearch(event?: FormEvent<HTMLFormElement>) {
+  async function runResearch(event?: FormEvent<HTMLFormElement>, overrideKeyword?: string) {
     event?.preventDefault();
-    const term = keyword.trim();
+    const term = (overrideKeyword ?? keyword).trim();
+    if (overrideKeyword !== undefined) {
+      setKeyword(overrideKeyword);
+    }
     if (!term) {
       setMessage("Enter a product idea first.");
       return;
@@ -993,7 +1042,16 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
                     {(snapshot.demand.related_queries?.length ?? 0) > 0 && (
                       <div className="mi-chips">
                         {snapshot.demand.related_queries?.slice(0, 5).map((item) => (
-                          <span className="mi-chip" key={item.query}>{item.query}</span>
+                          <button
+                            type="button"
+                            className="mi-chip mi-chip-btn"
+                            key={item.query}
+                            disabled={busy}
+                            onClick={() => runResearch(undefined, item.query)}
+                            title={`Research "${item.query}"`}
+                          >
+                            {item.query}
+                          </button>
                         ))}
                       </div>
                     )}
@@ -1070,6 +1128,203 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
               </article>
             </div>
 
+            {snapshot.high_demand ? (
+              snapshot.high_demand.available && (
+                <section className="mi-section" aria-labelledby="mi-high-demand">
+                <h2 id="mi-high-demand">High-demand types &amp; product examples</h2>
+
+                {(snapshot.high_demand.segments?.length ?? 0) > 0 && (
+                  <div className="mi-segments">
+                    {snapshot.high_demand.segments?.map((segment) => (
+                      <article className="mi-segment-card" key={segment.label}>
+                        <div className="mi-segment-head">
+                          <button
+                            type="button"
+                            className="mi-segment-title"
+                            disabled={busy}
+                            onClick={() => runResearch(undefined, segment.label)}
+                            title={`Run research for "${segment.label}"`}
+                          >
+                            {segment.label}
+                          </button>
+                          <span className="mi-pill">
+                            {segment.listing_count} {segment.listing_count === 1 ? "listing" : "listings"}
+                          </span>
+                        </div>
+                        <p className="mi-segment-stats">
+                          {segment.total_units_sold !== null
+                            ? `${segment.total_units_sold.toLocaleString()} sold`
+                            : "Sales count not shown"}
+                          {segment.total_reviews !== null
+                            ? ` · ${segment.total_reviews.toLocaleString()} reviews`
+                            : ""}
+                          {segment.median_price_bdt !== null
+                            ? ` · Median ${formatBdt(segment.median_price_bdt)}`
+                            : ""}
+                        </p>
+                        {segment.examples.length > 0 && (
+                          <ul className="mi-segment-examples">
+                            {segment.examples.map((ex) => (
+                              <li key={ex.listing_id}>
+                                {ex.url ? (
+                                  <a href={ex.url} target="_blank" rel="noopener noreferrer">
+                                    {ex.title}
+                                  </a>
+                                ) : (
+                                  <span>{ex.title}</span>
+                                )}
+                                <span className="muted">
+                                  {formatBdt(ex.price_bdt)}
+                                  {ex.units_sold !== null ? ` · ${ex.units_sold.toLocaleString()} sold` : ""}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </article>
+                    ))}
+                  </div>
+                )}
+
+                {(snapshot.high_demand.top_listings?.length ?? 0) > 0 && (
+                  <div className="mi-examples-wrap">
+                    <h3>Top-selling Daraz listings for &ldquo;{snapshot.keyword}&rdquo;</h3>
+                    <ul className="mi-examples">
+                      {snapshot.high_demand.top_listings?.map((item) => (
+                        <li className="mi-example-row" key={item.listing_id}>
+                          <div className="mi-example-main">
+                            {item.url ? (
+                              <a href={item.url} target="_blank" rel="noopener noreferrer">
+                                {item.title}
+                              </a>
+                            ) : (
+                              <strong>{item.title}</strong>
+                            )}
+                            <p className="muted">
+                              {item.seller_name || "Daraz seller"}
+                              {item.location ? ` · ${item.location}` : ""}
+                              {item.rating !== null ? ` · ★ ${item.rating.toFixed(1)}` : ""}
+                              {item.reviews !== null ? ` (${item.reviews.toLocaleString()} reviews)` : ""}
+                            </p>
+                          </div>
+                          <div className="mi-example-metrics">
+                            <strong>{formatBdt(item.price_bdt)}</strong>
+                            <span className="muted">
+                              {item.units_sold !== null ? `${item.units_sold.toLocaleString()} sold` : "—"}
+                            </span>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </section>
+              )
+            ) : (
+              <section className="mi-section" aria-labelledby="mi-high-demand-stale">
+                <div className="mi-example-row">
+                  <div className="mi-example-main">
+                    <strong id="mi-high-demand-stale">High-demand types &amp; product links</strong>
+                    <p className="muted">
+                      This is a previously saved snapshot. Run a fresh search to load specific product types and Daraz links.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="primary-action"
+                    disabled={busy}
+                    onClick={() => runResearch(undefined, snapshot.keyword)}
+                  >
+                    {busy ? "Loading…" : "Refresh results"}
+                  </button>
+                </div>
+              </section>
+            )}
+
+            <section className="mi-section" aria-labelledby="mi-facebook">
+              <h2 id="mi-facebook">Facebook &amp; Instagram ad trends (Meta Ad Library)</h2>
+              {snapshot.facebook?.available ? (
+                <article className="mi-panel">
+                  <div className="mi-figures">
+                    <div>
+                      <span className="mi-big">{snapshot.facebook.active_ads_sampled ?? 0}</span>
+                      <span className="muted">active BD ads sampled</span>
+                    </div>
+                    <div>
+                      <span className="mi-big">{snapshot.facebook.advertiser_count ?? 0}</span>
+                      <span className="muted">distinct advertisers</span>
+                    </div>
+                  </div>
+                  {snapshot.facebook.platforms && Object.keys(snapshot.facebook.platforms).length > 0 && (
+                    <div className="mi-chips">
+                      {Object.entries(snapshot.facebook.platforms).map(([platform, count]) => (
+                        <span className="mi-chip" key={platform}>{platform}: {count}</span>
+                      ))}
+                    </div>
+                  )}
+                  {(snapshot.facebook.top_advertisers?.length ?? 0) > 0 && (
+                    <dl className="mi-facts">
+                      {snapshot.facebook.top_advertisers?.map((adv) => (
+                        <div key={adv.page_name}>
+                          <dt>{adv.page_name}</dt>
+                          <dd>{adv.ad_count} {adv.ad_count === 1 ? "ad" : "ads"}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
+                  {(snapshot.facebook.recent_ads?.length ?? 0) > 0 && (
+                    <ul className="mi-examples">
+                      {snapshot.facebook.recent_ads?.map((ad) => (
+                        <li className="mi-example-row" key={ad.ad_id}>
+                          <div className="mi-example-main">
+                            {ad.snapshot_url ? (
+                              <a href={ad.snapshot_url} target="_blank" rel="noopener noreferrer">
+                                {ad.page_name || "Meta advertiser"} — view ad snapshot
+                              </a>
+                            ) : (
+                              <strong>{ad.page_name || "Meta advertiser"}</strong>
+                            )}
+                            <p className="muted">
+                              {ad.platforms.join(", ") || "Meta"}
+                              {ad.created_at ? ` · Started ${new Date(ad.created_at).toLocaleDateString()}` : ""}
+                            </p>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {snapshot.facebook.ad_library_url && (
+                    <p className="mi-footnote">
+                      <a href={snapshot.facebook.ad_library_url} target="_blank" rel="noopener noreferrer">
+                        Open full Meta Ad Library search for &ldquo;{snapshot.keyword}&rdquo; (BD)
+                      </a>
+                    </p>
+                  )}
+                </article>
+              ) : (
+                <div className="mi-example-row">
+                  <div className="mi-example-main">
+                    <strong>Meta Ad Library (Bangladesh)</strong>
+                    <p className="muted">
+                      {snapshot.facebook?.reason ||
+                        "Refresh results to check active Facebook & Instagram ads in Bangladesh."}
+                    </p>
+                  </div>
+                  <a
+                    className="secondary-action"
+                    href={
+                      snapshot.facebook?.ad_library_url ||
+                      `https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=BD&q=${encodeURIComponent(snapshot.keyword)}`
+                    }
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Open Meta Ad Library
+                  </a>
+                </div>
+              )}
+            </section>
+
             <section className="mi-section" aria-labelledby="mi-risks">
               <h2 id="mi-risks">Risks</h2>
               <ul className="mi-risks">
@@ -1090,7 +1345,7 @@ export function SourcingWorkspace({ view }: { view: "onboarding" | "research" | 
               <ul className="mi-sources">
                 {snapshot.sources.map((source) => (
                   <li key={source.id}>
-                    <span className={`mi-pill ${source.status === "ok" ? "low" : "high"}`}>{source.status}</span>
+                    <span className={`mi-pill ${source.status === "ok" ? "low" : source.status === "unconfigured" || source.status === "external" ? "unknown" : "high"}`}>{source.status}</span>
                     <div>
                       <a href={source.url} target="_blank" rel="noreferrer">{source.label}</a>
                       <p className="muted">{source.detail}</p>

@@ -6,9 +6,11 @@ absent rather than zero, and every risk must name the measurement behind it.
 
 from datetime import UTC, datetime
 
-from xenovarients.platform.market import metrics
+from xenovarients.platform.market import facebook, metrics
 from xenovarients.platform.market.daraz import parse_listings, parse_sold
 from xenovarients.platform.market.types import (
+    FacebookAdItem,
+    FacebookAdSummary,
     MarketListing,
     RelatedQuery,
     TrendPoint,
@@ -197,3 +199,91 @@ def test_related_queries_are_kept_as_given() -> None:
         )
     )
     assert result["related_queries"] == [{"query": "earbuds", "kind": "top"}]
+
+
+def test_high_demand_metrics_extracts_segments_and_top_listings() -> None:
+    listings = (
+        MarketListing(
+            listing_id="1",
+            title="Smooth Gel Pen 0.5mm",
+            price_bdt=120.0,
+            units_sold=500,
+            reviews=80,
+            rating=4.7,
+            url="https://www.daraz.com.bd/products/-i1.html",
+        ),
+        MarketListing(
+            listing_id="2",
+            title="Glitter Gel Pens Set of 10",
+            price_bdt=200.0,
+            units_sold=300,
+            reviews=40,
+            rating=4.5,
+            url="https://www.daraz.com.bd/products/-i2.html",
+        ),
+        MarketListing(
+            listing_id="3",
+            title="Classic Ballpoint Pen Blue",
+            price_bdt=90.0,
+            units_sold=1200,
+            reviews=150,
+            rating=4.8,
+            url="https://www.daraz.com.bd/products/-i3.html",
+        ),
+        MarketListing(
+            listing_id="4",
+            title="Retractable Ballpoint Pen Pack",
+            price_bdt=150.0,
+            units_sold=200,
+            reviews=25,
+            rating=4.3,
+            url="https://www.daraz.com.bd/products/-i4.html",
+        ),
+    )
+
+    result = metrics.high_demand_metrics("pen", listings)
+
+    assert result["available"] is True
+    assert [s["label"] for s in result["segments"]] == ["Ballpoint Pen", "Gel Pen"]
+    assert result["segments"][0]["total_units_sold"] == 1400
+    assert result["segments"][0]["examples"][0]["url"] == "https://www.daraz.com.bd/products/-i3.html"
+    assert [item["listing_id"] for item in result["top_listings"]] == ["3", "1", "2", "4"]
+
+
+def test_high_demand_metrics_unavailable_when_empty() -> None:
+    result = metrics.high_demand_metrics("pen", ())
+    assert result["available"] is False
+
+
+def test_parse_ad_library_and_facebook_metrics() -> None:
+    payload = {
+        "data": [
+            {
+                "id": "ad-1",
+                "page_id": "p-1",
+                "page_name": "Dhaka Stationery",
+                "ad_creation_time": "2026-12-01T10:00:00+0000",
+                "ad_snapshot_url": "https://www.facebook.com/ads/archive/render_ad/?id=ad-1",
+                "publisher_platforms": ["facebook", "instagram"],
+            },
+            {
+                "id": "ad-2",
+                "page_id": "p-1",
+                "page_name": "Dhaka Stationery",
+                "ad_creation_time": "2026-12-02T10:00:00+0000",
+                "ad_snapshot_url": "https://www.facebook.com/ads/archive/render_ad/?id=ad-2",
+                "publisher_platforms": ["facebook"],
+            },
+        ]
+    }
+    summary = facebook.parse_ad_library(payload, source_url=facebook.ad_library_web_url("pen"))
+    assert isinstance(summary, FacebookAdSummary)
+    assert len(summary.ads) == 2
+
+    fb = metrics.facebook_metrics(summary)
+    assert fb["available"] is True
+    assert fb["active_ads_sampled"] == 2
+    assert fb["advertiser_count"] == 1
+    assert fb["top_advertisers"] == [{"page_name": "Dhaka Stationery", "ad_count": 2}]
+    assert fb["platforms"] == {"facebook": 2, "instagram": 1}
+    assert "country=BD" in fb["ad_library_url"]

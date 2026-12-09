@@ -16,6 +16,7 @@ type MetaIntegration = {
   meta_app_id: string | null;
   verify_token_hint: string | null;
   webhook_path: string;
+  webhook_base_url?: string | null;
   supported_media: string[];
   updated_at: string | null;
 };
@@ -55,6 +56,8 @@ export function MetaBusinessSuite({ showReviewLink = false }: { showReviewLink?:
   const [formError, setFormError] = useState("");
   const [testResult, setTestResult] = useState<MetaTestResult | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copiedVerify, setCopiedVerify] = useState(false);
+  const [publicBaseOverride, setPublicBaseOverride] = useState("");
 
   async function loadConfig() {
     setLoading(true);
@@ -66,6 +69,9 @@ export function MetaBusinessSuite({ showReviewLink = false }: { showReviewLink?:
       setPageId(data.meta_page_id ?? "");
       setPageName(data.meta_page_name ?? "");
       setAppId(data.meta_app_id ?? "");
+      if (data.webhook_base_url) {
+        setPublicBaseOverride((current) => current || data.webhook_base_url || "");
+      }
     } catch (reason) {
       setLoadError(reason instanceof Error ? reason.message : "Unable to load Meta settings.");
     } finally {
@@ -81,7 +87,8 @@ export function MetaBusinessSuite({ showReviewLink = false }: { showReviewLink?:
     process.env.NEXT_PUBLIC_API_BASE ||
     (typeof window !== "undefined" ? window.location.origin : "")
   ).replace(/\/$/, "");
-  const webhookUrl = meta ? `${origin}${meta.webhook_path}` : "";
+  const effectiveOrigin = (publicBaseOverride.trim() || origin).replace(/\/$/, "");
+  const webhookUrl = meta ? `${effectiveOrigin}${meta.webhook_path}` : "";
 
   async function copyWebhookUrl() {
     if (!webhookUrl || typeof navigator === "undefined" || !navigator.clipboard) return;
@@ -92,6 +99,18 @@ export function MetaBusinessSuite({ showReviewLink = false }: { showReviewLink?:
       window.setTimeout(() => setCopied(false), 2500);
     } catch {
       setFormError("Unable to copy automatically. Select and copy the URL manually.");
+    }
+  }
+
+  async function copyVerifyToken() {
+    if (!verifyToken || typeof navigator === "undefined" || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(verifyToken);
+      setCopiedVerify(true);
+      setStatusMessage("Verify token copied to clipboard. Remember to click Save Meta settings before verifying in Meta.");
+      window.setTimeout(() => setCopiedVerify(false), 2500);
+    } catch {
+      setFormError("Unable to copy automatically. Select and copy the verify token manually.");
     }
   }
 
@@ -242,12 +261,28 @@ export function MetaBusinessSuite({ showReviewLink = false }: { showReviewLink?:
             </div>
 
             <div className="data-card">
-              <h2>Step 1 — Copy Webhook URL into Meta for Developers</h2>
+              <h2>Step 1 — Copy Webhook URL &amp; Verify Token into Meta for Developers</h2>
               <p className="muted">
-                In Meta App Dashboard → Messenger → Webhooks, paste this HTTPS Callback URL, set
-                your Verify Token, and subscribe to <code>messages</code>.
+                In Meta App Dashboard → Messenger → Webhooks, paste this HTTPS Callback URL and
+                Verify Token, click <strong>Save Meta settings</strong> in Step 2 first, then
+                verify and subscribe to <code>messages</code>.
               </p>
               <div className="meta-copy-row">
+                <label className="visually-hidden" htmlFor="meta-public-base-url">
+                  Public HTTPS base URL
+                </label>
+                <input
+                  id="meta-public-base-url"
+                  type="url"
+                  value={publicBaseOverride}
+                  onChange={(e) => setPublicBaseOverride(e.target.value)}
+                  placeholder={`Public HTTPS base URL (e.g. https://your-tunnel.trycloudflare.com) — defaults to ${origin}`}
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                />
+              </div>
+              <div className="meta-copy-row" style={{ marginTop: "0.75rem" }}>
                 <label className="visually-hidden" htmlFor="meta-webhook-url">
                   Webhook callback URL
                 </label>
@@ -266,6 +301,40 @@ export function MetaBusinessSuite({ showReviewLink = false }: { showReviewLink?:
                   onClick={() => void copyWebhookUrl()}
                 >
                   {copied ? "Copied" : "Copy URL"}
+                </button>
+              </div>
+              <div className="meta-copy-row" style={{ marginTop: "0.75rem" }}>
+                <label className="visually-hidden" htmlFor="meta-step1-verify-token">
+                  Webhook verify token
+                </label>
+                <input
+                  id="meta-step1-verify-token"
+                  type="text"
+                  value={verifyToken}
+                  onChange={(e) => setVerifyToken(e.target.value)}
+                  placeholder={
+                    meta.has_verify_token
+                      ? `Saved (${meta.verify_token_hint ?? "hidden"}) — enter or generate a new token to copy`
+                      : "Click Generate token or enter a verify token"
+                  }
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                />
+                <button
+                  className="secondary-action"
+                  type="button"
+                  onClick={() => setVerifyToken(generateVerifyToken())}
+                >
+                  Generate token
+                </button>
+                <button
+                  className="secondary-action"
+                  type="button"
+                  disabled={!verifyToken}
+                  onClick={() => void copyVerifyToken()}
+                >
+                  {copiedVerify ? "Copied" : "Copy token"}
                 </button>
               </div>
             </div>

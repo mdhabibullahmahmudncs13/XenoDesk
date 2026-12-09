@@ -11,6 +11,7 @@ import { BatchPreview } from "../../components/BatchPreview";
 import { CreatorAdsWorkspace } from "../../components/CreatorAdsWorkspace";
 import { GenomeOverview } from "../../components/GenomeOverview";
 import { MetaBusinessSuite } from "../../components/MetaBusinessSuite";
+import { AdminSettings } from "../../components/AdminSettings";
 import { MessagesInbox } from "../../components/MessagesInbox";
 import { Notifications } from "../../components/Notifications";
 import { RepeatBuyers } from "../../components/RepeatBuyers";
@@ -129,7 +130,7 @@ export default async function RoutedScreen({
   if (key === "notifications") return <Notifications />;
   if (key === "messages") return <MessagesInbox />;
   if (key === "settings/integrations") return <MetaBusinessSuite />;
-  if (key === "settings") return <MetaBusinessSuite showReviewLink />;
+  if (key === "settings") return <AdminSettings />;
   if (key === "creator-commerce/reviews" || key === "creator-commerce/reviews/detail") {
     return <ReviewsWorkspace tab="library" />;
   }

@@ -37,8 +37,20 @@ async function fetchApiResponse(path: string, init?: RequestInit): Promise<Respo
     // that sentence instead of "Request failed (400)".
     let detail = `Request failed (${response.status})`;
     try {
-      const problem = (await response.json()) as { detail?: unknown };
+      const problem = (await response.json()) as {
+        detail?: unknown;
+        errors?: Array<{ loc?: unknown[]; msg?: unknown }>;
+      };
       if (typeof problem.detail === "string" && problem.detail) detail = problem.detail;
+      if (Array.isArray(problem.errors) && problem.errors.length > 0) {
+        const first = problem.errors[0];
+        const field = Array.isArray(first.loc)
+          ? first.loc.filter((part) => part !== "body").join(".")
+          : "";
+        const msg = typeof first.msg === "string" ? first.msg : "";
+        if (field && msg) detail = `${detail} (${field}: ${msg})`;
+        else if (msg) detail = `${detail} (${msg})`;
+      }
     } catch {
       // A body that is not JSON leaves the status message in place.
     }

@@ -1185,6 +1185,24 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; background: r
 .mi-bar-fill { height: 100%; border-radius: 999px; background: var(--brand); }
 .mi-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .mi-chip { border-radius: 9999px; padding: 4px 10px; background: var(--page); color: var(--muted); font-size: 12px; }
+.mi-chip-btn { border: 1px solid var(--border-subtle); cursor: pointer; font: inherit; font-size: 12px; }
+.mi-chip-btn:hover:not(:disabled) { color: var(--ink); border-color: var(--brand); }
+.mi-segments { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 18px; }
+.mi-segment-card { background: var(--surface); border: 1px solid var(--border-subtle); border-radius: 16px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+.mi-segment-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mi-segment-title { background: none; border: 0; padding: 0; font: inherit; font-size: 15px; font-weight: 700; color: var(--accent-link); cursor: pointer; text-align: left; }
+.mi-segment-title:hover:not(:disabled) { text-decoration: underline; }
+.mi-segment-stats { margin: 0; font-size: 13px; color: var(--ink); font-weight: 600; }
+.mi-segment-examples { list-style: none; margin: 4px 0 0; padding: 8px 0 0; border-top: 1px solid var(--border-subtle); display: grid; gap: 6px; font-size: 12px; }
+.mi-segment-examples li { display: flex; flex-direction: column; gap: 2px; }
+.mi-segment-examples a { color: var(--ink); font-weight: 600; text-decoration: underline; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.mi-examples-wrap h3 { font-size: 14px; margin: 0 0 10px; color: var(--muted); font-weight: 600; }
+.mi-examples { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.mi-example-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; background: var(--surface); border: 1px solid var(--border-subtle); border-radius: 16px; padding: 12px 16px; }
+.mi-example-main { min-width: 0; }
+.mi-example-main a { font-weight: 600; font-size: 14px; text-decoration: underline; color: var(--ink); }
+.mi-example-main p { margin: 4px 0 0; font-size: 12px; }
+.mi-example-metrics { flex: 0 0 auto; text-align: right; display: grid; gap: 2px; font-size: 13px; }
 .mi-section { margin-top: 24px; }
 .mi-section h2 { font-size: 16px; margin: 0 0 12px; }
 .mi-risks, .mi-sources { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }

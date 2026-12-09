@@ -11,6 +11,7 @@ from typing import Any
 
 from xenovarients.platform.market import metrics
 from xenovarients.platform.market.daraz import fetch_listings
+from xenovarients.platform.market.facebook import ad_library_web_url
 from xenovarients.platform.market.trends import fetch_trends
 from xenovarients.platform.market.types import MarketListing, TrendSeries
 
@@ -61,6 +62,7 @@ async def run_research(keyword: str) -> dict[str, Any]:
         if isinstance(listing_result, BaseException)
         else None
     )
+    fb_web_url = ad_library_web_url(keyword)
 
     demand = (
         metrics.demand_metrics(trend)
@@ -76,6 +78,16 @@ async def run_research(keyword: str) -> dict[str, Any]:
         metrics.price_metrics(listings)
         if listings
         else metrics.unavailable(listing_error or "No marketplace readings.")
+    )
+    high_demand = (
+        metrics.high_demand_metrics(keyword, listings)
+        if listings
+        else metrics.unavailable(listing_error or "No marketplace readings.")
+    )
+    facebook = metrics.unavailable(
+        "Meta's Ad Library API restricts commercial product ad data to the UK and EU; "
+        "open Meta Ad Library directly to inspect active Bangladesh ads.",
+        ad_library_url=fb_web_url,
     )
     if competition.get("available"):
         competition.pop("_top_seller_id", None)
@@ -125,6 +137,13 @@ async def run_research(keyword: str) -> dict[str, Any]:
             ),
             f"https://www.daraz.com.bd/catalog/?q={keyword.replace(' ', '+')}",
         ),
+        _source(
+            "facebook_ads",
+            "Facebook / Meta Ad Library",
+            "external",
+            "Direct search link for active Bangladesh ads in Meta Ad Library (BD commercial ads are web-only).",
+            fb_web_url,
+        ),
     ]
 
     return {
@@ -135,6 +154,8 @@ async def run_research(keyword: str) -> dict[str, Any]:
         "demand": {**demand, "quality": demand_quality},
         "competition": {**competition, "quality": competition_quality},
         "prices": {**prices, "quality": price_quality},
+        "high_demand": high_demand,
+        "facebook": facebook,
         "quality": quality,
         "risks": metrics.risk_factors(
             competition=competition,

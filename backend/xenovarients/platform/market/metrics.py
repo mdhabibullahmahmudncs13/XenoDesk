@@ -7,11 +7,16 @@ fabricated data" rule checkable rather than a promise.
 """
 
 import math
-from collections import Counter
+import re
+from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from xenovarients.platform.market.types import MarketListing, TrendSeries
+from xenovarients.platform.market.types import (
+    FacebookAdSummary,
+    MarketListing,
+    TrendSeries,
+)
 
 # Below these sample sizes a metric is not reported at all.
 MIN_TREND_MONTHS = 6
@@ -470,6 +475,171 @@ def risk_factors(
             }
         )
     return risks
+
+
+_SEGMENT_STOPWORDS = frozenset(
+    {
+        "a", "an", "and", "are", "as", "at", "be", "best", "bd", "bangladesh", "box",
+        "by", "color", "colors", "colour", "colours", "combo", "daraz", "edition",
+        "for", "free", "from", "gift", "gifts", "good", "high", "hot", "in", "into",
+        "is", "it", "item", "items", "kit", "mall", "mini", "new", "no", "of", "on",
+        "or", "original", "pack", "packs", "pc", "pcs", "piece", "pieces", "premium",
+        "price", "prime", "pro", "product", "products", "quality", "sale", "set",
+        "sets", "shipping", "size", "super", "the", "to", "top", "type", "with",
+    }
+)
+_WORD_RE = re.compile(r"[a-z]+")
+
+
+def _listing_demand_key(listing: MarketListing) -> tuple[int, int, float]:
+    return (
+        listing.units_sold or 0,
+        listing.reviews or 0,
+        listing.rating or 0.0,
+    )
+
+
+def _serialize_listing(listing: MarketListing) -> dict[str, Any]:
+    return {
+        "listing_id": listing.listing_id,
+        "title": listing.title,
+        "url": listing.url,
+        "price_bdt": _round(listing.price_bdt, 2),
+        "original_price_bdt": _round(listing.original_price_bdt, 2),
+        "units_sold": listing.units_sold,
+        "reviews": listing.reviews,
+        "rating": _round(listing.rating, 2),
+        "seller_name": listing.seller_name,
+        "location": listing.location,
+        "in_stock": listing.in_stock,
+    }
+
+
+def _extract_segments(
+    keyword: str,
+    listings: tuple[MarketListing, ...],
+    *,
+    limit: int = 6,
+) -> list[dict[str, Any]]:
+    """Group listings into specific product sub-types found in marketplace titles."""
+    kw_tokens = _WORD_RE.findall(keyword.lower())
+    if not kw_tokens:
+        return []
+    head = kw_tokens[-1]
+    head_singular = head[:-1] if len(head) > 3 and head.endswith("s") else head
+    kw_set = set(kw_tokens)
+    groups: dict[str, list[MarketListing]] = defaultdict(list)
+
+    for listing in listings:
+        tokens = _WORD_RE.findall(listing.title.lower())
+        seen_for_listing: set[str] = set()
+        for idx, tok in enumerate(tokens):
+            tok_singular = tok[:-1] if len(tok) > 3 and tok.endswith("s") else tok
+            if tok_singular == head_singular and idx > 0:
+                mod = tokens[idx - 1]
+                if len(mod) >= 2 and mod not in _SEGMENT_STOPWORDS and mod not in kw_set:
+                    label = f"{mod} {keyword.strip()}".title()
+                    if label not in seen_for_listing:
+                        seen_for_listing.add(label)
+                        groups[label].append(listing)
+
+    rows: list[dict[str, Any]] = []
+    for label, items in groups.items():
+        sold_vals = [x.units_sold for x in items if x.units_sold is not None]
+        rev_vals = [x.reviews for x in items if x.reviews is not None]
+        price_vals = sorted(x.price_bdt for x in items if x.price_bdt is not None)
+        ranked = sorted(items, key=_listing_demand_key, reverse=True)
+        rows.append(
+            {
+                "label": label,
+                "listing_count": len(items),
+                "total_units_sold": sum(sold_vals) if sold_vals else None,
+                "total_reviews": sum(rev_vals) if rev_vals else None,
+                "median_price_bdt": _round(_percentile(price_vals, 0.5), 1)
+                if price_vals
+                else None,
+                "examples": [_serialize_listing(item) for item in ranked[:2]],
+            }
+        )
+
+    rows.sort(
+        key=lambda row: (
+            row["total_units_sold"] or 0,
+            row["total_reviews"] or 0,
+            row["listing_count"],
+        ),
+        reverse=True,
+    )
+    multi = [row for row in rows if row["listing_count"] >= 2]
+    selected = multi if len(multi) >= 3 else rows
+    return selected[:limit]
+
+
+def high_demand_metrics(
+    keyword: str,
+    listings: tuple[MarketListing, ...],
+    *,
+    segment_limit: int = 6,
+    listing_limit: int = 8,
+) -> dict[str, Any]:
+    """High-demand product sub-types and top-selling marketplace listing examples."""
+    if not listings:
+        return unavailable("No marketplace listings returned.")
+
+    ranked = sorted(listings, key=_listing_demand_key, reverse=True)
+    segments = _extract_segments(keyword, listings, limit=segment_limit)
+    top_listings = [_serialize_listing(item) for item in ranked[:listing_limit]]
+    return {
+        "available": True,
+        "segments": segments,
+        "top_listings": top_listings,
+    }
+
+
+def facebook_metrics(summary: FacebookAdSummary) -> dict[str, Any]:
+    """Active Facebook & Instagram ad activity in Bangladesh from Meta Ad Library."""
+    ads = summary.ads
+    if not ads:
+        return {
+            "available": True,
+            "active_ads_sampled": 0,
+            "advertiser_count": 0,
+            "top_advertisers": [],
+            "platforms": {},
+            "recent_ads": [],
+            "ad_library_url": summary.source_url,
+        }
+
+    advertiser_counts: Counter[str] = Counter()
+    platform_counts: Counter[str] = Counter()
+    for ad in ads:
+        name = ad.page_name or ad.page_id or "Unknown page"
+        advertiser_counts[name] += 1
+        for platform in ad.platforms:
+            platform_counts[platform] += 1
+
+    recent_ads = [
+        {
+            "ad_id": ad.ad_id,
+            "page_name": ad.page_name,
+            "created_at": ad.created_at,
+            "snapshot_url": ad.snapshot_url,
+            "platforms": list(ad.platforms),
+        }
+        for ad in ads[:5]
+    ]
+    return {
+        "available": True,
+        "active_ads_sampled": len(ads),
+        "advertiser_count": len(advertiser_counts),
+        "top_advertisers": [
+            {"page_name": name, "ad_count": count}
+            for name, count in advertiser_counts.most_common(5)
+        ],
+        "platforms": dict(platform_counts.most_common()),
+        "recent_ads": recent_ads,
+        "ad_library_url": summary.source_url,
+    }
 
 
 def expiry(ttl_hours: int = 12) -> datetime:
