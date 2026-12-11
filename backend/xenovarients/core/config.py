@@ -106,6 +106,11 @@ class Settings(BaseSettings):
 
     # --- Webhook signature verification ---
     webhook_timestamp_tolerance_seconds: int = 300
+    #: Secret the payment providers sign their webhooks with. Falls back to
+    #: ``jwt_secret`` so a development setup works without extra configuration,
+    #: but a real deployment should set it separately: rotating the JWT secret
+    #: would otherwise invalidate every provider webhook signature at once.
+    payment_webhook_secret: str | None = None
 
     # --- Optional third-party MCP capabilities ---
     # Unset means "not integrated": the matching tool reports available: false with a
@@ -148,6 +153,11 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
+
+    @property
+    def payment_webhook_secret_value(self) -> str:
+        """The secret payment webhooks are verified against."""
+        return self.payment_webhook_secret or self.jwt_secret
 
 
 @lru_cache

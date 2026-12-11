@@ -17,6 +17,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Any
 
 from fastapi import Depends, Header, Request
 from sqlalchemy import select
@@ -156,16 +157,32 @@ def require_any_permission(*permissions: str) -> Callable[..., AdminPrincipal]:
 
 
 def require_reason(permission: str) -> Callable[..., AdminPrincipal]:
-    """Dependency factory: the caller must supply a written reason.
+    """Dependency factory: the caller must hold the permission *and* give a reason.
 
     The reason arrives in the ``X-Admin-Reason`` header, so it applies to every
     mutating call without the body schema having to carry it.
+
+    **The permission is checked here too, not only the reason.** Every caller
+    passes the permission it means to require, so checking it here means a
+    route cannot accidentally leave a mutating action unguarded by naming only
+    the reason. Listing it separately at the call site is easy to forget and
+    impossible to notice in review.
     """
 
     async def _dependency(
         principal: AdminPrincipal = Depends(get_admin),
         x_admin_reason: str | None = Header(default=None, alias="X-Admin-Reason"),
     ) -> AdminPrincipal:
+        if not principal.has(permission):
+            raise Forbidden(
+                f"This action requires the {permission} permission.",
+                extra={"required_permission": permission, "role": principal.role},
+            )
+        if permission in SUPER_ADMIN_ONLY and not principal.is_super_admin:
+            raise Forbidden(
+                f"The {permission} permission is restricted to Super Admins.",
+                extra={"required_permission": permission, "role": principal.role},
+            )
         if permission not in REASON_REQUIRED_PERMISSIONS:
             return principal
         reason = (x_admin_reason or "").strip()
@@ -193,6 +210,11 @@ def require_reauth(permission: str) -> Callable[..., AdminPrincipal]:
         principal: AdminPrincipal = Depends(get_admin),
         x_reauth_token: str | None = Header(default=None, alias="X-Reauth-Token"),
     ) -> AdminPrincipal:
+        if not principal.has(permission):
+            raise Forbidden(
+                f"This action requires the {permission} permission.",
+                extra={"required_permission": permission, "role": principal.role},
+            )
         if permission not in REAUTH_PERMISSIONS:
             return principal
         if not x_reauth_token:
@@ -227,6 +249,83 @@ def require_reauth(permission: str) -> Callable[..., AdminPrincipal]:
         return principal
 
     return _dependency
+
+
+def require_all(*guards: Callable[..., AdminPrincipal]) -> Callable[..., AdminPrincipal]:
+    """Dependency factory: every guard must pass.
+
+    A route that needs a permission, a written reason *and* a fresh proof of
+    identity lists all three::
+
+        principal: AdminPrincipal = Depends(
+            require_all(
+                require_permission(Permission.billing_refund),
+                require_reason(Permission.billing_refund),
+                require_reauth(Permission.billing_refund),
+            )
+        )
+
+    The guards run in the order they are given, and the first one to fail ends
+    the request.
+
+    Each guard is mounted as its own FastAPI dependency rather than called
+    directly, so FastAPI resolves its header parameters (``X-Admin-Reason``,
+    ``X-Reauth-Token``) before the guard runs. Calling a guard by hand would
+    leave those parameters as ``Header`` objects instead of strings.
+
+    **Why this exists.** Composing the guards by hand — passing one factory's
+    output into another's argument — silently disables the inner guard. The
+    outer factory reads a permission *name*, so it would be handed a callable
+    instead, find that callable in neither ``REAUTH_PERMISSIONS`` nor
+    ``REASON_REQUIRED_PERMISSIONS``, and return early without checking
+    anything. The route still looks guarded in the source, and the request
+    still carries the header. That failure is invisible, so it is made
+    impossible here.
+    """
+
+    async def _dependency(
+        principal: AdminPrincipal = Depends(get_admin),
+        **_: AdminPrincipal,
+    ) -> AdminPrincipal:
+        # The guards have already run by the time this body is reached: each
+        # one is a dependency, so a failure in any of them ends the request
+        # before it gets here.
+        return principal
+
+    # Each guard becomes a keyword-only parameter with its own ``Depends``,
+    # so FastAPI resolves its header parameters before the guard body runs.
+    _dependency.__signature__ = _signature_for(guards)
+    return _dependency
+
+
+def _signature_for(guards: tuple[Callable[..., AdminPrincipal], ...]) -> Any:
+    """Build the signature of a composed guard.
+
+    Each guard becomes a keyword-only parameter whose default is
+    ``Depends(guard)``, so FastAPI treats it as a sub-dependency and resolves
+    its own header parameters (``X-Admin-Reason``, ``X-Reauth-Token``) before
+    the guard body runs.
+    """
+    import inspect
+
+    parameters = [
+        inspect.Parameter(
+            "principal",
+            inspect.Parameter.KEYWORD_ONLY,
+            annotation=AdminPrincipal,
+            default=Depends(get_admin),
+        ),
+        *[
+            inspect.Parameter(
+                f"guard_{index}",
+                inspect.Parameter.KEYWORD_ONLY,
+                annotation=AdminPrincipal,
+                default=Depends(guard),
+            )
+            for index, guard in enumerate(guards)
+        ],
+    ]
+    return inspect.Signature(parameters)
 
 
 async def admin_session() -> AsyncIterator[AsyncSession]:
