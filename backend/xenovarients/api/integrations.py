@@ -121,18 +121,33 @@ def _build_meta_out(business: Business, *, request: Request | None = None) -> Me
     settings = get_settings()
     cfg = dict(business.settings) if isinstance(business.settings, dict) else {}
     app_id = cfg.get("meta_app_id") or settings.meta_app_id or ""
+    # The server-wide secret is a fallback for a tenant that never set one.
+    # It is *not* evidence that this tenant chose to connect, so the two are
+    # kept apart:
+    #
+    # - ``app_secret`` is what the code actually sends to Meta, fallback
+    #   included. ``connected`` is built from it, because a tenant running on
+    #   the server's default secret and a page token really is connected.
+    # - ``has_secret`` reports what this business itself holds. It is the
+    #   answer to "did this tenant configure anything?", and it is what
+    #   disconnecting has to be able to turn off.
+    #
+    # Without that split, a deployment with META_APP_SECRET set in the
+    # environment always reports ``has_app_secret: true`` — so disconnecting
+    # a tenant leaves it looking configured, and the operator cannot tell a
+    # broken connection from a working one.
     app_secret = business.webhook_secret or settings.meta_app_secret or ""
     verify_token = str(cfg.get("meta_verify_token") or settings.meta_verify_token or "")
     page_token = decrypt_secret(cfg.get("meta_page_access_token")) or (
         settings.meta_page_access_token or ""
     )
-    has_secret = bool(app_secret)
+    has_secret = bool(business.webhook_secret)
     has_verify = bool(verify_token)
     has_page = bool(page_token)
     pending_pages = _pending_pages_from_cfg(cfg)
     return MetaIntegrationOut(
         business_id=str(business.id),
-        connected=has_secret and has_page,
+        connected=bool(app_secret) and has_page,
         has_app_secret=has_secret,
         has_verify_token=has_verify,
         has_page_token=has_page,

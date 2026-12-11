@@ -213,6 +213,145 @@ def _csv_value(value: Any) -> str:
     return str(value)
 
 
+#: The columns each view exports, in the order the file should show them.
+#:
+#: **The columns are declared, not inferred.** A CSV whose columns come from
+#: the rows it happens to contain has a different shape every time — a file
+#: for a quiet week is missing the columns the busy week had. That makes the
+#: export useless to a spreadsheet, a pivot table, or a script. So each view
+#: declares its columns, and the header row is written even when the export
+#: matches nothing at all.
+#:
+#: A column a particular row does not carry is written as an empty cell,
+#: rather than being dropped.
+VIEW_COLUMNS: dict[str, tuple[str, ...]] = {
+    "audit": (
+        "created_at",
+        "id",
+        "source",
+        "action",
+        "actor_admin_id",
+        "actor_user_id",
+        "target_type",
+        "target_id",
+        "business_id",
+        "business_name",
+        "reason",
+        "before_hash",
+        "after_hash",
+        "metadata",
+        "ip_address",
+    ),
+    "messaging": (
+        "created_at",
+        "id",
+        "business_id",
+        "business_name",
+        "channel",
+        "to_address",
+        "status",
+        "purpose",
+        "ref_id",
+        "customer_id",
+        "body",
+        "error_code",
+        "provider_message_id",
+        "attempt_count",
+        "next_attempt_at",
+        "sent_at",
+        "delivered_at",
+        "skip_reason",
+    ),
+    "inbound": (
+        "created_at",
+        "id",
+        "business_id",
+        "business_name",
+        "channel",
+        "provider",
+        "channel_user_id",
+        "direction",
+        "kind",
+        "event_type",
+        "content",
+        "outcome",
+        "error_message",
+        "signature_valid",
+        "provider_event_id",
+        "message_id",
+        "conversation_id",
+        "attachments",
+        "payload_hash",
+        "replay_count",
+        "replayed_at",
+        "processed_at",
+        "resolved_customer_id",
+        "review_request_id",
+        "ip_address",
+    ),
+    "ai": (
+        "created_at",
+        "id",
+        "business_id",
+        "business_name",
+        "route",
+        "model",
+        "outcome",
+        "input_tokens",
+        "output_tokens",
+        "total_tokens",
+        "estimated_cost",
+        "latency_ms",
+        "faq_zero_token_anomaly",
+        "tools_invoked",
+        "prompt_hash",
+        "chat_session_id",
+        "user_id",
+    ),
+    "auth": (
+        "created_at",
+        "id",
+        "event_type",
+        "outcome",
+        "admin_id",
+        "email_attempted",
+        "ip_address",
+        "user_agent",
+        "detail",
+    ),
+    "jobs": (
+        "created_at",
+        "id",
+        "business_id",
+        "business_name",
+        "job_type",
+        "kind",
+        "state",
+        "attempts",
+        "error_type",
+        "last_error",
+        "idempotency_key",
+        "is_requeued",
+        "requeued_at",
+        "run_at",
+    ),
+    "system": (
+        "created_at",
+        "id",
+        "fingerprint",
+        "error_type",
+        "message",
+        "count",
+        "first_seen_at",
+        "last_seen_at",
+        "is_resolved",
+        "affected_business_ids",
+        "sample_request_id",
+        "sample_traceback",
+    ),
+}
+
+
 async def _view_rows(
     session: AsyncSession,
     *,
@@ -852,6 +991,7 @@ async def export_view(
     view_name: str,
     principal: AdminPrincipal = Depends(require_reason(Permission.logs_export)),
     session: AsyncSession = Depends(platform_session),
+    audit_session: AsyncSession = Depends(admin_session),
     business_id: uuid.UUID | None = Query(default=None),
     since: datetime | None = Query(default=None),
     until: datetime | None = Query(default=None),
@@ -879,6 +1019,14 @@ async def export_view(
     pull the table into memory. Past the cap the export is truncated and
     says so in the last line, because a silently-short file is worse than a
     file that admits its own limits.
+
+    **This endpoint reads and writes through two different sessions, on
+    purpose.** The rows come from the platform session, which is the
+    RLS-bypassing read role — that is the only way to read across tenants.
+    The audit record goes through the admin session, which is the application
+    role: the platform role is granted ``SELECT`` only, so an INSERT into
+    ``platform_audit_log`` through it fails with *permission denied*. Two
+    sessions, two roles, each used for the one thing it is allowed to do.
     """
     view = _view_or_404(view_name)
     if not principal.has(view.permission):
@@ -913,21 +1061,17 @@ async def export_view(
     buffer = io.StringIO()
     writer = csv.writer(buffer)
 
-    # The columns are the union of the keys across the rows, so a sparse view
-    # still exports every column it actually has. ``created_at`` leads, then
-    # ``id``, then the rest alphabetically.
-    keys: set[str] = set()
+    # The columns are the ones the view declares, so the file has the same
+    # shape every time — including when it has no rows in it at all. Any
+    # extra key a row carries beyond the declared set is appended, so
+    # nothing the view produces is silently dropped.
+    columns = list(VIEW_COLUMNS.get(view.name, ()))
+    known = set(columns)
+    extra: set[str] = set()
     for row in rows:
-        keys.update(row.keys())
+        extra.update(key for key in row if key not in known)
+    columns.extend(sorted(extra))
 
-    def rank(key: str) -> int:
-        if key in ("created_at", "occurred_at"):
-            return 0
-        if key in ("id", "event_id"):
-            return 1
-        return 2
-
-    columns = sorted(keys, key=lambda key: (rank(key), key))
     writer.writerow(columns)
     for row in rows:
         writer.writerow([_csv_value(row.get(column)) for column in columns])
@@ -939,7 +1083,7 @@ async def export_view(
         )
 
     await record_audit(
-        session,
+        audit_session,
         action=PlatformAuditAction.log_exported,
         target_type="log_view",
         target_id=view.name,
@@ -950,12 +1094,15 @@ async def export_view(
             "rows": len(rows),
             "masked": not unmasked,
             "truncated": has_more,
-            "filters": {"since": since, "until": until},
+            # The metadata column is JSON, so the window goes in as the
+            # strings it is read back as — not as datetime objects, which
+            # the JSON encoder refuses.
+            "filters": {"since": _iso(since), "until": _iso(until)},
         },
         ip_address=client_ip(request),
         user_agent=client_user_agent(request),
     )
-    await session.commit()
+    await audit_session.commit()
 
     return Response(
         content=buffer.getvalue(),

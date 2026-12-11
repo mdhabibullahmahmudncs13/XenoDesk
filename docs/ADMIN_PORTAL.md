@@ -365,6 +365,14 @@ that has to be attributable to a person and a stated purpose.
 line saying it was truncated. A short file that does not admit it is worse
 than one that does.
 
+**The columns are declared, not inferred.** Each view declares the columns
+its export has, so the file has the same shape every time — including when
+it matches nothing and contains only the header row. A file whose columns
+come from the rows it happens to hold would have a different shape each
+week, which makes it useless to a spreadsheet, a pivot table, or a script. A
+column a particular row does not carry is written as an empty cell, and a
+row carrying something the view does not declare still has it, appended.
+
 ---
 
 ## The portal frontend
@@ -523,6 +531,27 @@ The tests drive the app through an ASGI transport, the same way a browser
 would, because the requirements are about what the API *does* — a 403 here, a
 400 there — and calling the service functions directly would skip the
 dependency chain, the header handling, the error shape and the audit write.
+
+`tests/admin/test_logs_export.py` covers the log export specifically: that it
+is masked without a grant, that it needs a written reason, that it needs both
+the export permission and the view's own permission, that it is audited, and
+that it is filtered by tenant.
+
+### Two sessions, two roles
+
+Most portal endpoints either read across tenants or write to a platform
+table, and those are different database roles:
+
+| Session | Role | Used for |
+|---|---|---|
+| `platform_session` | `xenovarients_platform` — `BYPASSRLS`, `SELECT` only | Reading tenant tables across every tenant |
+| `admin_session` | `xenovarients_app` — the application role | Writing platform tables: the audit trail, the unmask request log |
+
+**An endpoint that does both needs both.** The log export is the one that
+does: it reads the rows through the platform session and writes its audit
+record through the admin session. Writing through the platform session fails
+with *permission denied for table platform_audit_log* — that role has `SELECT`
+and nothing else, which is exactly the point of it.
 
 ### What the test schema installs
 

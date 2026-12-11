@@ -197,3 +197,33 @@ async def test_the_export_is_filtered_by_tenant(login, admin_session):
         assert "," in response.text.splitlines()[0]
     finally:
         await session.aclose()
+
+
+async def test_the_export_has_the_same_columns_whether_or_not_it_has_rows(login):
+    """The columns are declared, so an empty export still has the header.
+
+    A file whose columns came from the rows it happens to contain would have
+    a different shape each week — useless to a spreadsheet, a pivot table, or
+    a script. So the columns are fixed per view, and the header row is
+    written even when the export matches nothing.
+    """
+    session = await login(PlatformRole.super_admin.value)
+    try:
+        empty = await session.client.get(
+            "/admin/api/v1/logs/audit/export?since=1999-01-01T00:00:00&until=1999-01-02T00:00:00",
+            headers=_reasoned(session.headers),
+        )
+        assert empty.status_code == 200, empty.text
+        empty_header = empty.text.splitlines()[0]
+
+        populated = await session.client.get(
+            "/admin/api/v1/logs/audit/export", headers=_reasoned(session.headers)
+        )
+        assert populated.status_code == 200, populated.text
+        populated_header = populated.text.splitlines()[0]
+
+        assert empty_header == populated_header
+        assert "created_at" in empty_header
+        assert "action" in empty_header
+    finally:
+        await session.aclose()
