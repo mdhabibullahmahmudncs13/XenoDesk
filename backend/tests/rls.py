@@ -110,6 +110,24 @@ async def install_rls(conn) -> None:
             """
         )
     )
+    # The platform admin portal's own append-only tables. The migration
+    # creates these too; the test schema has to install them itself, or
+    # AD-T07 would pass against a database that does not have the guarantee
+    # the production database has.
+    for table, trigger in (
+        ("platform_audit_log", "trg_platform_audit_log_no_update"),
+        ("subscription_events", "trg_subscription_events_no_update"),
+    ):
+        await conn.execute(text(f"DROP TRIGGER IF EXISTS {trigger} ON {table}"))
+        await conn.execute(
+            text(
+                f"""
+                CREATE TRIGGER {trigger}
+                BEFORE UPDATE OR DELETE ON {table}
+                FOR EACH ROW EXECUTE FUNCTION xenovarients_forbid_mutation()
+                """
+            )
+        )
 
 
 async def drop_rls(conn) -> None:

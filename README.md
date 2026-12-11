@@ -16,6 +16,7 @@ XenoDesk takes a merchant from *"here is a product I want to sell"* to *"here is
   - [2. Customer Genome & Co-Purchase Graph](#2-customer-genome--co-purchase-graph)
   - [3. Agent Workspace, AI Guardrails & Evals](#3-agent-workspace-ai-guardrails--evals)
   - [4. Read-Only MCP Servers](#4-read-only-mcp-servers)
+  - [5. Platform Admin Portal](#5-platform-admin-portal)
 - [Quickstart (Local Development)](#quickstart-local-development)
 - [Docker & Single-Host Deployment](#docker--single-host-deployment)
 - [Observability & Operations](#observability--operations)
@@ -38,6 +39,7 @@ XenoDesk takes a merchant from *"here is a product I want to sell"* to *"here is
 | **Customer Genome** | Repeat buyers, chronological order timelines, CSV order import (preview/confirm/template), returning-buyer bubbles, Restore Product waitlists, restock batch approval, D3 co-purchase network graph | **Live** over tenant-isolated APIs |
 | **Agent Workspace & AI Ops** | FAQ match, deterministic lookups, Bangla/English PII redaction, delimiter isolation, cited `GroundedAnswer` validation, opt-in MCP host calls, MongoDB execution traces | **Live** |
 | **Creator Commerce & Meta Ads** | Scaffolded models/routers; ad mutation and influencer workflows remain blocked by design | **Scaffolded / Read-only** |
+| **Platform Admin Portal** | Internal back-office: cross-tenant businesses, users, plans & subscriptions, invoices & refunds, entitlements, usage limits, seven read-only log views, feature flags — with 4-role RBAC, reason + re-auth guards, and an append-only audit trail | **Live** (separate API surface, `aud: xenodesk-platform`) |
 
 ---
 
@@ -144,6 +146,29 @@ Seven read-only MCP servers live in `backend/xenovarients/platform/mcp/` and are
   XENODESK_BUSINESS_ID=<business-uuid> python -m xenovarients.platform.mcp.faq_server
   ```
 - **Optional External Adapters:** Four tools support external URLs (`MCP_OUTBOUND_GATEWAY_URL`, `MCP_DEMAND_SIGNAL_URL`, `MCP_SOCIAL_LISTENING_URL`, `MCP_ANALYTICS_EXPORT_URL`). When unset, they report `available: false` with `reason: "not_configured"` without altering local behavior. See [`docs/future implementation/future-mcp-plan.md`](docs/future%20implementation/future-mcp-plan.md).
+
+---
+
+### 5. Platform Admin Portal
+
+An **internal back-office** for the operator — physically separate from the customer dashboard. It manages every tenant at once: businesses, users, plans and subscriptions, invoices and refunds, entitlements, usage limits, seven read-only log views, and platform operations (feature flags, announcements, cross-tenant content).
+
+```text
+/admin/api/v1/…   — its own API surface, its own token audience ("xenodesk-platform")
+/admin             — its own Next.js UI, its own session, its own stylesheet
+```
+
+| Guarantee | How |
+| :--- | :--- |
+| A tenant token can never reach it | Platform JWTs carry a separate `aud` and `typ`; a tenant token is rejected at the dependency boundary — and the browser holds the two tokens under separate keys, in separate API clients |
+| Cross-tenant reads don't weaken RLS | Three database roles — `xenovarients_app` (RLS-restricted), `xenovarients_platform` (BYPASSRLS, **SELECT only**), `xenovarients` (owner) |
+| Destructive actions are attributable | A written reason in `X-Admin-Reason` and a single-use, action-bound re-auth token in `X-Reauth-Token` — collected by a dialog *before* the request, so the operator is never met with a 400 |
+| The audit trail can't be rewritten | A PostgreSQL trigger raises on any UPDATE or DELETE of `platform_audit_log` |
+| Log exports can't leak PII | The CSV export is masked like the view it comes from, and is only clear when a valid unmask grant travels with the request |
+
+Roles: **Super Admin**, **Billing Admin**, **Support**, **Analyst** — enforced on the API and reflected in the UI.
+
+Full documentation: [`docs/ADMIN_PORTAL.md`](docs/ADMIN_PORTAL.md) · schema: [`docs/ADMIN_PORTAL_ERD.md`](docs/ADMIN_PORTAL_ERD.md) · decisions: [`docs/decisions-admin/`](docs/decisions-admin)
 
 ---
 
@@ -297,11 +322,14 @@ npm run build
 │   ├── tests/                     # unit/, integration/, security/, and RLS test harness
 │   └── xenovarients/
 │       ├── api/                   # FastAPI routers (auth, sourcing, genome, workspace, etc.)
+│       │   └── admin/             # Platform admin portal routers (/admin/api/v1/…)
 │       ├── core/                  # Pydantic settings & structured JSON logging
 │       ├── db/                    # Async engine, tenant filter, PostgreSQL RLS helpers
 │       ├── jobs/                  # Job runner, scheduled handlers, worker entrypoint (:9101)
 │       ├── models/                # SQLAlchemy ORM models (tenant-scoped by default)
+│       │   └── platform_admin.py  # Admin portal tables (billing, entitlements, flags, audit)
 │       └── platform/              # Pure logic & adapters (market, llm, mcp, graph, documents, vector, metrics)
+│           └── admin/             # Admin portal domain logic (RBAC, audit, billing, logs, seed)
 ├── deploy/
 │   ├── docker-compose.override.yml
 │   ├── nginx.conf
@@ -310,9 +338,12 @@ npm run build
 ├── frontend/
 │   └── src/
 │       ├── app/                   # Next.js 16 App Router pages
+│       │   └── admin/             # Platform admin portal routes (/admin/…)
 │       ├── components/            # SourcingWorkspace, DemandChart, SupplierQuoteUpload, CoPurchaseGraph, etc.
+│       │   └── admin/             # Admin portal screens & shared primitives
 │       ├── lib/                   # API client & helpers
-│       └── styles/                # Global stylesheet
+│       │   └── admin/             # Admin API client, session, RBAC mirror, types
+│       └── styles/                # Global stylesheet (+ admin.css for the portal)
 ├── .github/workflows/             # CI and automated single-host deploy workflows
 └── docker-compose.yml             # Local infra + app, qdrant, and neo4j compose profiles
 ```
@@ -336,6 +367,9 @@ npm run build
 | [`docs/TRD.md`](docs/TRD.md) | Technical requirements |
 | [`docs/SYSTEM_DESIGN.md`](docs/SYSTEM_DESIGN.md) | System architecture and data design |
 | [`docs/ERD.md`](docs/ERD.md) | Entity-relationship schema |
+| [`docs/ADMIN_PORTAL.md`](docs/ADMIN_PORTAL.md) | Platform admin portal — back-office for businesses, users, billing, usage & logs |
+| [`docs/ADMIN_PORTAL_ERD.md`](docs/ADMIN_PORTAL_ERD.md) | Admin portal entity-relationship schema |
+| [`docs/decisions-admin/`](docs/decisions-admin) | Admin portal design decisions (OD-14…OD-18) |
 | [`docs/xenovarients_features_structure_and_user_workflow.md`](docs/xenovarients_features_structure_and_user_workflow.md) | Feature specs and user workflows |
 | [`docs/OPERATIONS_RUNBOOK.md`](docs/OPERATIONS_RUNBOOK.md) | Running, monitoring, and troubleshooting |
 | [`docs/future implementation/`](docs/future%20implementation) | Implementation specs for MCP, CSV import, AI guardrails/evals, quotes OCR, graph/traces & telemetry |

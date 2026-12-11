@@ -23,11 +23,13 @@ required. An admin who can read the audit trail but not the AI view gets a
 403 on the AI view, not an empty list.
 """
 
+import csv
+import io
 import uuid
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,7 +47,7 @@ from xenovarients.api.admin.deps import (
     require_view_permission,
 )
 from xenovarients.api.admin.rbac import Permission
-from xenovarients.api.errors import BadRequest, NotFound
+from xenovarients.api.errors import BadRequest, Forbidden, NotFound
 from xenovarients.api.pagination import decode_cursor, encode_cursor
 from xenovarients.db.platform_session import platform_reads_available, platform_session
 from xenovarients.models.messaging import InboundMessageEvent
@@ -191,6 +193,118 @@ def _iso(value: datetime | None) -> str | None:
 
 def _uuid(value: Any) -> str | None:
     return str(value) if value is not None else None
+
+
+def _csv_value(value: Any) -> str:
+    """One cell, rendered for a CSV file.
+
+    Lists and dicts become their JSON form rather than their Python repr, so
+    a column holding a nested payload reads the same in the file as it does
+    in the API response.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (dict, list)):
+        import json
+
+        return json.dumps(value, default=str, sort_keys=True)
+    return str(value)
+
+
+async def _view_rows(
+    session: AsyncSession,
+    *,
+    view: LogView,
+    business_id: uuid.UUID | None,
+    since: datetime | None,
+    until: datetime | None,
+    limit: int,
+) -> tuple[list[dict[str, Any]], bool]:
+    """The rows of one view, filtered by tenant and time only.
+
+    The export carries the two filters that make sense across every view —
+    which tenant, and which window. The view-specific filters (channel,
+    provider, outcome) are for reading the screen, not for pulling a file,
+    and every one of them would be a second URL shape to get wrong.
+    """
+    if view.name == "audit":
+        return await _audit_rows(
+            session,
+            business_id=business_id,
+            action=None,
+            actor_admin_id=None,
+            since=since,
+            until=until,
+            cursor=None,
+            limit=limit,
+        )
+    if view.name == "messaging":
+        return await _messaging_rows(
+            session,
+            business_id=business_id,
+            status=None,
+            channel=None,
+            since=since,
+            until=until,
+            cursor=None,
+            limit=limit,
+        )
+    if view.name == "inbound":
+        return await _inbound_rows(
+            session,
+            business_id=business_id,
+            provider=None,
+            outcome=None,
+            since=since,
+            until=until,
+            cursor=None,
+            limit=limit,
+        )
+    if view.name == "ai":
+        return await _ai_rows(
+            session,
+            business_id=business_id,
+            route=None,
+            outcome=None,
+            since=since,
+            until=until,
+            cursor=None,
+            limit=limit,
+        )
+    if view.name == "auth":
+        return await _auth_rows(
+            session,
+            business_id=business_id,
+            event_type=None,
+            outcome=None,
+            since=since,
+            until=until,
+            cursor=None,
+            limit=limit,
+        )
+    if view.name == "jobs":
+        return await _jobs_rows(
+            session,
+            business_id=business_id,
+            job_type=None,
+            state=None,
+            since=since,
+            until=until,
+            cursor=None,
+            limit=limit,
+        )
+    return await _system_rows(
+        session,
+        business_id=business_id,
+        error_type=None,
+        resolved=None,
+        since=since,
+        until=until,
+        cursor=None,
+        limit=limit,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -730,6 +844,126 @@ async def list_views(
         "cross_tenant_reads_available": platform_reads_available(),
         "max_page_size": MAX_PAGE_SIZE,
     }
+
+
+@router.get("/{view_name}/export")
+async def export_view(
+    request: Request,
+    view_name: str,
+    principal: AdminPrincipal = Depends(require_reason(Permission.logs_export)),
+    session: AsyncSession = Depends(platform_session),
+    business_id: uuid.UUID | None = Query(default=None),
+    since: datetime | None = Query(default=None),
+    until: datetime | None = Query(default=None),
+    limit: int = Query(default=1000, ge=1, le=10000),
+    x_unmask_token: str | None = Header(default=None, alias="X-Unmask-Token"),
+    x_admin_reason: str | None = Header(default=None, alias="X-Admin-Reason"),
+) -> Response:
+    """Export one log view as CSV.
+
+    **The export is masked unless a valid unmask grant is presented**, the
+    same rule the on-screen view follows. A CSV file leaves the browser and
+    lands in a downloads folder, so it must not be a way around AD-T08.
+
+    **The export needs ``logs.export`` *and* the view's own permission.**
+    Exporting the audit trail is a bulk read of the operator's own actions
+    and of every tenant's; it is not a side door into a view this admin
+    cannot read.
+
+    **It needs a written reason**, because ``logs.export`` is a
+    reason-required permission. A bulk read of operational history is
+    exactly the kind of action an auditor wants to see attributed to a
+    person and a stated purpose.
+
+    The row cap is there so a request against a fast-growing view cannot
+    pull the table into memory. Past the cap the export is truncated and
+    says so in the last line, because a silently-short file is worse than a
+    file that admits its own limits.
+    """
+    view = _view_or_404(view_name)
+    if not principal.has(view.permission):
+        raise Forbidden(
+            "This export is not permitted for this log view.",
+            extra={"view": view.name, "required_permission": view.permission},
+        )
+
+    rows, has_more = await _view_rows(
+        session,
+        view=view,
+        business_id=business_id,
+        since=since,
+        until=until,
+        limit=limit,
+    )
+
+    names = await _business_name_map(
+        session, {uuid.UUID(r["business_id"]) for r in rows if r.get("business_id")}
+    )
+    for row in rows:
+        business_id_value = row.get("business_id")
+        if business_id_value:
+            row["business_name"] = names.get(uuid.UUID(business_id_value))
+
+    unmasked = verify_unmask_grant(
+        x_unmask_token or "", view=view.name, admin_id=principal.admin_id
+    )
+    if not unmasked:
+        rows = [apply_masking(row, view.masking) for row in rows]
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+
+    # The columns are the union of the keys across the rows, so a sparse view
+    # still exports every column it actually has. ``created_at`` leads, then
+    # ``id``, then the rest alphabetically.
+    keys: set[str] = set()
+    for row in rows:
+        keys.update(row.keys())
+
+    def rank(key: str) -> int:
+        if key in ("created_at", "occurred_at"):
+            return 0
+        if key in ("id", "event_id"):
+            return 1
+        return 2
+
+    columns = sorted(keys, key=lambda key: (rank(key), key))
+    writer.writerow(columns)
+    for row in rows:
+        writer.writerow([_csv_value(row.get(column)) for column in columns])
+
+    if has_more:
+        writer.writerow([])
+        writer.writerow(
+            [f"TRUNCATED: more rows exist than the {limit}-row export cap. Narrow the filters."]
+        )
+
+    await record_audit(
+        session,
+        action=PlatformAuditAction.log_exported,
+        target_type="log_view",
+        target_id=view.name,
+        actor_admin_id=principal.admin_id,
+        business_id=business_id,
+        reason=(x_admin_reason or "").strip(),
+        metadata={
+            "rows": len(rows),
+            "masked": not unmasked,
+            "truncated": has_more,
+            "filters": {"since": since, "until": until},
+        },
+        ip_address=client_ip(request),
+        user_agent=client_user_agent(request),
+    )
+    await session.commit()
+
+    return Response(
+        content=buffer.getvalue(),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": f'attachment; filename="{view.name}-logs.csv"',
+        },
+    )
 
 
 @router.get("/{view_name}", response_model=LogPage)

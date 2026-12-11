@@ -4,6 +4,15 @@
 **Version:** 1.0 (derived from Master Project Documentation v3.0, 16 November 2026)
 **Target:** PostgreSQL (see `TRD.md` §2)
 
+> **Scope note.** This document covers the **tenant-facing** schema. The
+> internal **Platform Admin Portal** — its 28 tables for businesses, users,
+> billing, entitlements, usage limits, platform operations and the audit
+> trail — has its own schema and is documented separately in
+> [`ADMIN_PORTAL_ERD.md`](ADMIN_PORTAL_ERD.md). The two schemas live in the
+> same database but are reached through different database roles, so the
+> portal's cross-tenant reads do not weaken the Row Level Security described
+> below (see [OD-15](decisions-admin/OD-15.md)).
+
 ---
 
 ## 1. Conventions

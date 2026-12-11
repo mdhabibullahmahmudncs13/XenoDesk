@@ -16,25 +16,6 @@ import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 
-import pytest
-import pytest_asyncio
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
-from tests.rls import drop_rls, install_rls
-from xenovarients.core.security import hash_password
-from xenovarients.db.base import Base
-from xenovarients.db.tenant import (
-    bind_tenant,
-    clear_tenant,
-    install_tenant_filter,
-    reset_tenant,
-)
-from xenovarients.main import create_app
-from xenovarients.models.customer import Customer
-from xenovarients.models.tenancy import Business, BusinessMembership, Role, User
-
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL",
     "postgresql+asyncpg://xenovarients_app:xenovarients_app@localhost:55432/xenovarients_test",
@@ -42,6 +23,52 @@ TEST_DATABASE_URL = os.environ.get(
 TEST_ADMIN_DATABASE_URL = os.environ.get(
     "TEST_ADMIN_DATABASE_URL",
     "postgresql+asyncpg://xenovarients:xenovarients@localhost:55432/xenovarients_test",
+)
+#: The portal's cross-tenant read connection.
+#:
+#: The admin portal reads tenant tables — the log views, the dashboard, the
+#: tenant list — across every tenant at once, which the RLS policies on the
+#: tenant tables forbid. It therefore needs a role with BYPASSRLS, and that
+#: role needs SELECT on the tenant tables.
+#:
+#: Without this the portal's cross-tenant views come back empty rather than
+#: erroring, which is exactly the failure the setting exists to make visible.
+TEST_PLATFORM_DATABASE_URL = os.environ.get(
+    "TEST_PLATFORM_DATABASE_URL",
+    "postgresql+asyncpg://xenovarients_platform:xenovarients_app@localhost:55432/xenovarients_test",
+)
+
+# The platform session's engine is built at import time from the settings, so
+# the environment has to say where it connects *before* anything imports it.
+# This has to sit above the application imports below, not beside them.
+os.environ.setdefault("PLATFORM_DATABASE_URL", TEST_PLATFORM_DATABASE_URL)
+
+import pytest  # noqa: E402
+import pytest_asyncio  # noqa: E402
+from httpx import ASGITransport, AsyncClient  # noqa: E402
+from sqlalchemy import text  # noqa: E402
+from sqlalchemy.ext.asyncio import (  # noqa: E402
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+from tests.rls import drop_rls, install_rls  # noqa: E402
+from xenovarients.core.security import hash_password  # noqa: E402
+from xenovarients.db.base import Base  # noqa: E402
+from xenovarients.db.tenant import (  # noqa: E402
+    bind_tenant,
+    clear_tenant,
+    install_tenant_filter,
+    reset_tenant,
+)
+from xenovarients.main import create_app  # noqa: E402
+from xenovarients.models.customer import Customer  # noqa: E402
+from xenovarients.models.tenancy import (  # noqa: E402
+    Business,
+    BusinessMembership,
+    Role,
+    User,
 )
 
 
@@ -71,6 +98,17 @@ async def schema() -> AsyncIterator[None]:
         )
         await conn.execute(
             text("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO xenovarients_app")
+        )
+        # The platform role reads the tenant tables across every tenant. It
+        # has BYPASSRLS — that is what lets it see more than one tenant — but
+        # it still needs the table privileges, and it gets SELECT only: the
+        # portal's cross-tenant session is a read path.
+        await conn.execute(text("GRANT USAGE ON SCHEMA public TO xenovarients_platform"))
+        await conn.execute(
+            text("GRANT SELECT ON ALL TABLES IN SCHEMA public TO xenovarients_platform")
+        )
+        await conn.execute(
+            text("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO xenovarients_platform")
         )
     yield
     async with admin.begin() as conn:
