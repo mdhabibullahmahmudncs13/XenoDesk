@@ -190,6 +190,12 @@ REASON_REQUIRED_PERMISSIONS: frozenset[str] = frozenset(
         Permission.logs_requeue_job,
         Permission.platform_admin_manage,
         Permission.security_policy_manage,
+        # Platform operations change what every tenant sees, so they are
+        # reason-required like any other departure from the status quo.
+        Permission.flags_manage,
+        Permission.announcements_manage,
+        Permission.content_manage,
+        Permission.platform_settings_manage,
     }
 )
 

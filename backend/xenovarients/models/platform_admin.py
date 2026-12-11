@@ -672,6 +672,49 @@ class PlatformSetting(Base, TimestampMixin):
     )
 
 
+class PlatformContent(Base, TimestampMixin):
+    """A canonical FAQ answer or tour step, published to many tenants.
+
+    **This is a template, not tenant content.** The product's FAQ answers and
+    tour steps are tenant-scoped tables (``faq_entries``, ``tour_steps``) so a
+    tenant can edit its own copy. The platform keeps a canonical version here
+    and pushes it down, which is how a change to the onboarding tour reaches
+    every customer without anyone editing 30 tenants by hand.
+
+    ``body`` holds the content for the kind:
+
+    - ``faq``: ``{"faq_key": ..., "answer": ..., "locale": ...}``
+    - ``tour``: ``{"step_order": ..., "target_id": ..., "message": ..., ...}``
+
+    A push copies the body into the tenant's own table. The tenant's copy then
+    behaves like any other tenant content — editable, and unaffected by later
+    edits to this template.
+    """
+
+    __tablename__ = "platform_content"
+    __table_args__ = (
+        UniqueConstraint("kind", "content_key", name="uq_platform_content_kind_content_key"),
+        Index("ix_platform_content_kind_status", "kind", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    #: ``faq`` or ``tour``.
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    #: The key the content is addressed by, unique within its kind.
+    content_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    body: Mapped[dict[str, Any]] = mapped_column(JSON(), nullable=False, default=dict)
+    #: ``draft`` or ``published``.
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    #: The tenants this content has been pushed to, as business id strings.
+    published_to: Mapped[list[str]] = mapped_column(
+        JSON(), nullable=False, default=list, server_default="[]"
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("platform_admins.id", ondelete="SET NULL")
+    )
+
+
 class WebhookReceipt(Base, TimestampMixin):
     """Every inbound provider webhook, with its signature verdict.
 
