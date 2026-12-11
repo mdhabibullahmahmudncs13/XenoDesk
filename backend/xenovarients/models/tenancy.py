@@ -49,6 +49,10 @@ class User(Base, TimestampMixin):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Set when a platform admin revokes this user's sessions. A token issued
+    # before this moment is rejected on every request, which signs the user out
+    # everywhere at once without having to track individual token ids.
+    sessions_revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class BusinessMembership(Base, TenantExemptMixin, TimestampMixin):

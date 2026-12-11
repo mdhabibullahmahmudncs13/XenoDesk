@@ -24,6 +24,9 @@ from xenovarients.api import (
     webhooks,
     workspace,
 )
+from xenovarients.api.admin import auth as admin_auth
+from xenovarients.api.admin import businesses as admin_businesses
+from xenovarients.api.admin import users as admin_users
 from xenovarients.api.errors import register_exception_handlers
 from xenovarients.api.idempotency import IdempotencyMiddleware
 from xenovarients.api.middleware import RequestContextMiddleware
@@ -114,6 +117,11 @@ def create_app() -> FastAPI:
     app.include_router(sourcing.router)
     app.include_router(integrations.router)
     app.include_router(webhooks.router)
+    # Platform admin portal. Physically separate prefix, separate audience,
+    # separate token type — a tenant token cannot reach these routes.
+    app.include_router(admin_auth.router)
+    app.include_router(admin_businesses.router)
+    app.include_router(admin_users.router)
 
     if mcp_app is not None:
         # /mcp/<server> — read-only tools, authenticated by the same bearer token.

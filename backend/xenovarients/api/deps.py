@@ -13,6 +13,7 @@ carrying ``business_id`` is rejected by the schemas.
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import jwt
 from fastapi import Depends, Header
@@ -69,6 +70,14 @@ async def resolve_user(authorization: str | None) -> User:
         try:
             user = await session.get(User, user_id)
             if user is not None:
+                # A platform admin can revoke every session a user holds. The
+                # revocation timestamp invalidates any token issued before it.
+                revoked_at = user.sessions_revoked_at
+                if revoked_at is not None:
+                    issued_at = datetime.fromtimestamp(int(claims.get("iat", 0)), tz=UTC)
+                    if issued_at < revoked_at:
+                        raise Unauthorized("This session has been revoked.")
+
                 jti = claims.get("jti")
                 if jti:
                     revoked = await session.scalar(
