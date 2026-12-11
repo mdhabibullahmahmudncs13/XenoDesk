@@ -342,6 +342,37 @@ async def admin_session() -> AsyncIterator[AsyncSession]:
             reset_tenant()
 
 
+async def require_view_permission(
+    view_name: str,
+    principal: AdminPrincipal = Depends(get_admin),
+) -> AdminPrincipal:
+    """Dependency: the caller must hold the permission of the named log view.
+
+    The permission a view needs depends on the view, and the view is a path
+    parameter — so the check cannot be a fixed ``require_permission(...)`` on
+    the route. FastAPI resolves path parameters into dependencies, so this
+    reads the view name off the request and checks the matching permission.
+
+    An unknown view name is a 404, not a 403: the caller asked for something
+    that does not exist, and telling them "forbidden" would suggest it does.
+    """
+    from xenovarients.api.errors import NotFound
+    from xenovarients.platform.admin.log_views import LOG_VIEWS
+
+    view = LOG_VIEWS.get(view_name)
+    if view is None:
+        raise NotFound(
+            f"There is no log view named {view_name!r}.",
+            extra={"available_views": sorted(LOG_VIEWS)},
+        )
+    if not principal.has(view.permission):
+        raise Forbidden(
+            f"This view requires the {view.permission} permission.",
+            extra={"required_permission": view.permission, "role": principal.role},
+        )
+    return principal
+
+
 def client_ip(request: Request) -> str | None:
     """The caller's IP, honouring a proxy header when present."""
     forwarded = request.headers.get("x-forwarded-for")

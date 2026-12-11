@@ -27,6 +27,8 @@ from xenovarients.api import (
 from xenovarients.api.admin import auth as admin_auth
 from xenovarients.api.admin import billing as admin_billing
 from xenovarients.api.admin import businesses as admin_businesses
+from xenovarients.api.admin import logs as admin_logs
+from xenovarients.api.admin import usage as admin_usage
 from xenovarients.api.admin import users as admin_users
 from xenovarients.api.errors import register_exception_handlers
 from xenovarients.api.idempotency import IdempotencyMiddleware
@@ -124,6 +126,8 @@ def create_app() -> FastAPI:
     app.include_router(admin_businesses.router)
     app.include_router(admin_users.router)
     app.include_router(admin_billing.router)
+    app.include_router(admin_usage.router)
+    app.include_router(admin_logs.router)
 
     if mcp_app is not None:
         # /mcp/<server> — read-only tools, authenticated by the same bearer token.

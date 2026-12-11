@@ -28,6 +28,12 @@ class Settings(BaseSettings):
     # Migrations need DDL rights, so they run as the schema owner. The app connects as
     # a restricted role that is subject to Row Level Security and cannot ALTER or DROP.
     migration_database_url: str | None = None
+    # The platform admin portal reads tenant-scoped tables across every tenant. The
+    # application role is deliberately subject to Row Level Security, so those reads
+    # need a role that can bypass it. Falls back to ``database_url`` when unset, which
+    # works in development but is *not* safe in production: the portal would then run
+    # on the tenant-restricted role and silently see no rows.
+    platform_database_url: str | None = None
     db_echo: bool = False
 
     # --- Redis ---

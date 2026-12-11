@@ -32,6 +32,10 @@ PLATFORM_TOKEN_TTL_MINUTES = 30
 #: How long a re-authentication proof is valid.
 REAUTH_TTL_SECONDS = 300
 
+#: How long an unmask grant is valid. Short: it lifts PII masking, so it is
+#: given only for the window in which the operator is actually reading.
+UNMASK_TTL_SECONDS = 900
+
 #: TOTP parameters (RFC 6238). 6 digits, 30-second step.
 _TOTP_STEP_SECONDS = 30
 _TOTP_DIGITS = 6
@@ -151,6 +155,75 @@ def totp_provisioning_uri(secret: str, email: str) -> str:
 def new_reauth_token() -> str:
     """A fresh, unguessable re-authentication token."""
     return secrets.token_urlsafe(32)
+
+
+# --------------------------------------------------------------------------
+# Unmask grants
+# --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class UnmaskGrant:
+    """A short-lived permission to read one view unmasked."""
+
+    token: str
+    view: str
+    admin_id: uuid.UUID
+    expires_at: datetime
+
+
+def issue_unmask_grant(*, admin_id: uuid.UUID, view: str, reason: str) -> UnmaskGrant:
+    """Issue a grant that lifts PII masking for one view.
+
+    The grant is bound to the admin and to the view, and it expires in fifteen
+    minutes. It is a signed token rather than a database row because it is
+    read on the request path and never needs to be listed.
+    """
+    settings = get_settings()
+    now = datetime.now(UTC)
+    expires_at = now + timedelta(seconds=UNMASK_TTL_SECONDS)
+    token = jwt.encode(
+        {
+            "sub": str(admin_id),
+            "typ": "platform_unmask",
+            "view": view,
+            "iat": int(now.timestamp()),
+            "exp": int(expires_at.timestamp()),
+            "jti": uuid.uuid4().hex,
+        },
+        settings.jwt_secret,
+        algorithm=settings.jwt_algorithm,
+    )
+    return UnmaskGrant(
+        token=token,
+        view=view,
+        admin_id=admin_id,
+        expires_at=expires_at,
+    )
+
+
+def verify_unmask_grant(token: str, *, view: str, admin_id: uuid.UUID) -> bool:
+    """Whether an unmask token authorises this admin to read this view unmasked.
+
+    A grant issued for one view does not open another, and a grant issued to
+    one admin does not open it for another.
+    """
+    if not token:
+        return False
+    settings = get_settings()
+    try:
+        claims = jwt.decode(
+            token,
+            settings.jwt_secret,
+            algorithms=[settings.jwt_algorithm],
+        )
+    except jwt.PyJWTError:
+        return False
+    if claims.get("typ") != "platform_unmask":
+        return False
+    if claims.get("view") != view:
+        return False
+    return claims.get("sub") == str(admin_id)
 
 
 def verify_admin_password(password_hash: str, password: str) -> bool:
