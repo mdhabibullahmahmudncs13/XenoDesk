@@ -19,6 +19,10 @@ from xenovarients.platform.identity import (
     unlink,
 )
 
+# The ladder and the permission ledger are read through the tenant-scoped
+# session, so these need a live Postgres.
+pytestmark = pytest.mark.integration
+
 
 def test_normalise_phone_converts_bangladeshi_numbers():
     assert normalise_phone("01712345678") == "+8801712345678"
