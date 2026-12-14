@@ -15,6 +15,7 @@ from xenovarients.api import (
     events,
     genome,
     genome_import,
+    inbox,
     integrations,
     notifications,
     restock,
@@ -113,6 +114,7 @@ def create_app() -> FastAPI:
     app.include_router(workspace.router)
     app.include_router(events.router)
     app.include_router(bubbles.router)
+    app.include_router(inbox.router)
     app.include_router(genome.router)
     app.include_router(genome_import.router)
     app.include_router(notifications.router)

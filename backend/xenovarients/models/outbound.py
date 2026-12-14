@@ -25,6 +25,7 @@ class OutboundPurpose(str, enum.Enum):
     restock = "restock"
     review_request = "review_request"
     review_consent = "review_consent"
+    inbox_reply = "inbox_reply"
 
 
 class OutboundStatus(str, enum.Enum):
@@ -69,10 +70,15 @@ class OutboundMessage(Base, TenantScopedMixin, TimestampMixin):
         ForeignKey("businesses.id", ondelete="CASCADE"), nullable=False, index=True
     )
     purpose: Mapped[str] = mapped_column(String(32), nullable=False)
-    # Polymorphic reference to restock_batches.id or review_requests.id.
+    # Polymorphic reference to restock_batches.id, review_requests.id or conversations.id.
     ref_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
-    customer_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("customers.id", ondelete="CASCADE"), nullable=False
+    # The inbox thread this reply belongs to. Null for the non-inbox purposes.
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL")
+    )
+    # Null for an inbox reply to a sender whose identity was never resolved.
+    customer_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("customers.id", ondelete="CASCADE")
     )
     channel: Mapped[str] = mapped_column(String(16), nullable=False)
     to_address: Mapped[str] = mapped_column(String(320), nullable=False)

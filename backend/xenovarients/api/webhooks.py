@@ -32,6 +32,7 @@ from xenovarients.platform.inbound import (
     ChannelWebhookAdapter,
     GenericJsonAdapter,
     MetaWebhookAdapter,
+    WhatsappWebhookAdapter,
     ingest,
 )
 from xenovarients.platform.reviews import schedule_review_request
@@ -54,8 +55,13 @@ router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
 ADAPTERS: dict[str, ChannelWebhookAdapter] = {
     "messenger": MetaWebhookAdapter(),
+    "instagram": MetaWebhookAdapter(channel="instagram"),
+    "whatsapp": WhatsappWebhookAdapter(),
     "generic": GenericJsonAdapter(),
 }
+
+# The channels Meta signs with the app secret rather than a per-business secret.
+META_CHANNELS = frozenset({"messenger", "instagram", "whatsapp"})
 
 
 @router.post("/messaging/{channel}/{business_id}", status_code=202)
@@ -92,7 +98,7 @@ async def receive_messaging_webhook(
             if business is None:
                 raise NotFound("Business not found.")
             secret = business.webhook_secret or (
-                get_settings().meta_app_secret if channel == "messenger" else ""
+                get_settings().meta_app_secret if channel in META_CHANNELS else ""
             )
             if not secret:
                 raise Unauthorized("This business has no webhook secret configured.")
@@ -139,7 +145,7 @@ async def messaging_webhook_verify(
     challenge = params.get("hub.challenge") or params.get("challenge")
     if challenge is None:
         raise BadRequest("Missing challenge parameter.")
-    if channel == "messenger":
+    if channel in META_CHANNELS:
         settings = get_settings()
         expected_token = settings.meta_verify_token
         async with SessionLocal() as session:

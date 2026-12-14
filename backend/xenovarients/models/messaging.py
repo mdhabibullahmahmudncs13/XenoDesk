@@ -25,6 +25,7 @@ from xenovarients.db.base import Base, TenantScopedMixin, TimestampMixin
 
 class Channel(str, enum.Enum):
     messenger = "messenger"
+    instagram = "instagram"
     whatsapp = "whatsapp"
     sms = "sms"
     email = "email"
@@ -217,3 +218,123 @@ class ContactPermission(Base, TenantScopedMixin, TimestampMixin):
     # The purposes this consent covers. Consent for one purpose is not consent for
     # another — a customer who agreed to a review request has not agreed to an ad.
     purposes: Mapped[list[str]] = mapped_column(JSON(), default=list, server_default="[]")
+
+
+class ConversationState(str, enum.Enum):
+    open = "open"
+    closed = "closed"
+
+
+class Conversation(Base, TenantScopedMixin, TimestampMixin):
+    """One inbox thread. A customer, or an unresolved sender, on any channel.
+
+    ``customer_id`` is null while the sender is unidentified. ``thread_key`` is the
+    stable identity of the thread: ``customer:<uuid>`` once the identity resolves,
+    ``anon:<channel>:<channel_user_id>`` until then. The unique constraint is on
+    ``thread_key`` so a thread is created once and reused.
+    """
+
+    __tablename__ = "conversations"
+    __table_args__ = (
+        UniqueConstraint(
+            "business_id", "thread_key", name="uq_conversations_business_id_thread_key"
+        ),
+        Index(
+            "ix_conversations_business_id_last_message_at",
+            "business_id",
+            "last_message_at",
+        ),
+        Index(
+            "ix_conversations_business_id_customer_id",
+            "business_id",
+            "customer_id",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    business_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("businesses.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    customer_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("customers.id", ondelete="SET NULL")
+    )
+    thread_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    channels: Mapped[list[str]] = mapped_column(
+        JSON(), nullable=False, default=list, server_default="[]"
+    )
+    channel_user_ids: Mapped[dict[str, Any]] = mapped_column(
+        JSON(), nullable=False, default=dict, server_default="{}"
+    )
+    is_returning_customer: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    order_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_spend: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), nullable=False, default=Decimal("0.00")
+    )
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="BDT")
+    last_purchase_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_message_preview: Mapped[str | None] = mapped_column(Text)
+    last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    state: Mapped[str] = mapped_column(
+        String(16), nullable=False, default=ConversationState.open.value
+    )
+    link_customer_offered: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class DraftStatus(str, enum.Enum):
+    pending = "pending"
+    edited = "edited"
+    sent = "sent"
+    dismissed = "dismissed"
+    needs_attention = "needs_attention"
+
+
+class AiMessageDraft(Base, TenantScopedMixin, TimestampMixin):
+    """An AI-drafted reply awaiting a human decision.
+
+    The draft is auditable and survives a reload: staff can see what the AI wrote,
+    edit it, and only then send it. Nothing here reaches a customer on its own.
+    """
+
+    __tablename__ = "ai_message_drafts"
+    __table_args__ = (
+        Index(
+            "ix_ai_message_drafts_business_id_conversation_id",
+            "business_id",
+            "conversation_id",
+        ),
+        Index("ix_ai_message_drafts_business_id_status", "business_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    business_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("businesses.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    channel: Mapped[str] = mapped_column(String(16), nullable=False)
+    inbound_event_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("inbound_message_events.id", ondelete="SET NULL")
+    )
+    reply: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default=DraftStatus.pending.value
+    )
+    outcome: Mapped[str | None] = mapped_column(String(32))
+    grounded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    used_facts: Mapped[list[str]] = mapped_column(
+        JSON(), nullable=False, default=list, server_default="[]"
+    )
+    model: Mapped[str | None] = mapped_column(String(64))
+    input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    approved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    outbound_message_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("outbound_messages.id", ondelete="SET NULL")
+    )

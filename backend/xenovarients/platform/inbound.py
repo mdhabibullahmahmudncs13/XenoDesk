@@ -84,9 +84,14 @@ class MetaWebhookAdapter:
     Meta signs the raw body with the app secret and sends ``X-Hub-Signature-256``.
     A challenge handshake (``hub.challenge``) is answered with the echo value and no
     event is produced.
+
+    Messenger and Instagram share the payload envelope (``entry[].messaging[]``) —
+    they differ only in the scope of the sender id, so one implementation serves
+    both and ``channel`` says which one this instance is.
     """
 
-    channel = "messenger"
+    def __init__(self, channel: str = "messenger") -> None:
+        self.channel = channel
 
     def verify(self, *, body: bytes, headers: dict[str, str], secret: str) -> None:
         from xenovarients.platform.webhooks import SignatureError, verify_meta_signature
@@ -127,6 +132,10 @@ class MetaWebhookAdapter:
                 text = _extract_text(message)
                 if text is None and not attachments:
                     continue
+                conversation = messaging.get("conversation")
+                conversation_id = (
+                    conversation.get("id") if isinstance(conversation, dict) else None
+                )
                 messages.append(
                     InboundMessage(
                         provider_event_id=str(messaging.get("mid") or message.get("mid") or ""),
@@ -134,11 +143,72 @@ class MetaWebhookAdapter:
                         channel_user_id=str(sender) if sender else None,
                         content=text,
                         received_at=received_at,
+                        conversation_id=str(conversation_id) if conversation_id else None,
                         message_id=str(message.get("mid")) if message.get("mid") else None,
                         attachments=attachments,
                     )
                 )
         return [m for m in messages if m.provider_event_id]
+
+
+class WhatsappWebhookAdapter:
+    """WhatsApp Business Cloud API webhook.
+
+    The signature is the same Meta app signature as Messenger and Instagram — the
+    app secret signs the raw body — but the payload shape is different: the message
+    lives under ``entry[].changes[].value.messages[]`` and the sender's phone
+    number is in ``messages[].from``.
+    """
+
+    channel = "whatsapp"
+
+    def verify(self, *, body: bytes, headers: dict[str, str], secret: str) -> None:
+        from xenovarients.platform.webhooks import SignatureError, verify_meta_signature
+
+        signature = headers.get("x-hub-signature-256", "")
+        if not signature:
+            raise SignatureError("Missing X-Hub-Signature-256 header.")
+        verify_meta_signature(body=body, signature=signature, secret=secret)
+
+    def parse(self, *, body: bytes, headers: dict[str, str]) -> list[InboundMessage]:
+        payload = json.loads(body)
+        entries = payload.get("entry")
+        if not isinstance(entries, list):
+            return []
+
+        messages: list[InboundMessage] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            for change in entry.get("changes") or []:
+                if not isinstance(change, dict):
+                    continue
+                value = change.get("value")
+                if not isinstance(value, dict):
+                    continue
+                for raw in value.get("messages") or []:
+                    if not isinstance(raw, dict):
+                        continue
+                    message_id = str(raw.get("id") or "") or None
+                    if not message_id:
+                        continue
+                    sender = str(raw.get("from") or "") or None
+                    content, attachments = _whatsapp_content(raw)
+                    if content is None and not attachments:
+                        continue
+                    messages.append(
+                        InboundMessage(
+                            provider_event_id=message_id,
+                            channel=self.channel,
+                            channel_user_id=sender,
+                            content=content,
+                            received_at=_parse_whatsapp_timestamp(raw.get("timestamp")),
+                            conversation_id=sender,
+                            message_id=message_id,
+                            attachments=attachments,
+                        )
+                    )
+        return messages
 
 
 class GenericJsonAdapter:
@@ -218,6 +288,43 @@ def _extract_text(message: dict[str, Any]) -> str | None:
     if isinstance(quick_reply, str):
         return quick_reply
     return None
+
+
+def _parse_whatsapp_timestamp(raw: Any) -> datetime:
+    """WhatsApp sends Unix seconds as a string."""
+    if raw is None:
+        return datetime.now(UTC)
+    try:
+        return datetime.fromtimestamp(int(raw), tz=UTC)
+    except (TypeError, ValueError):
+        return datetime.now(UTC)
+
+
+def _whatsapp_content(raw: dict[str, Any]) -> tuple[str | None, tuple[InboundAttachment, ...]]:
+    """The text and the media of one WhatsApp message.
+
+    The media ``id`` is not a URL — resolving it needs a Graph call against the
+    WhatsApp token, so the attachment is recorded without one.
+    """
+    kind = str(raw.get("type") or "").lower()
+    if kind == "text":
+        body = (raw.get("text") or {}).get("body")
+        return (str(body) if body else None), ()
+    if kind in {"image", "audio", "video", "document", "sticker"}:
+        media = raw.get(kind)
+        if not isinstance(media, dict):
+            media = {}
+        mime_type = media.get("mime_type")
+        media_id = media.get("id")
+        return None, (
+            InboundAttachment(
+                type="file" if kind == "document" else kind,
+                url=str(media_id) if media_id else None,
+                mime_type=str(mime_type) if mime_type else None,
+                status="pending" if media_id else "missing_url",
+            ),
+        )
+    return None, ()
 
 
 async def ingest(

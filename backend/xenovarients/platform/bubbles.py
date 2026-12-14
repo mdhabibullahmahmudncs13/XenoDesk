@@ -29,6 +29,7 @@ from xenovarients.models.customer import Customer, CustomerOrder
 from xenovarients.models.messaging import BubbleState, CustomerBubble, InboundMessageEvent
 from xenovarients.platform.genome import customer_figures
 from xenovarients.platform.identity import Resolution, ResolveOutcome, resolve
+from xenovarients.platform.inbox import publish_conversation, upsert_conversation
 
 # The bubble's preview shows a short excerpt, not the whole message.
 PREVIEW_LENGTH = 120
@@ -43,6 +44,7 @@ class BubbleOutcome:
     is_returning_customer: bool = False
     link_customer_offered: bool = False
     conflict_id: uuid.UUID | None = None
+    conversation_id: uuid.UUID | None = None
     reason: str | None = None
 
 
@@ -73,6 +75,19 @@ async def process_inbound_event(
     )
     event.resolved_customer_id = resolution.customer_id
 
+    # The inbox thread exists for every inbound message, whether or not it
+    # qualifies for a bubble — a first-time buyer has no bubble but still has a
+    # conversation the shop must answer.
+    conversation = await upsert_conversation(
+        session,
+        business_id=business_id,
+        event=event,
+        resolution_customer_id=resolution.customer_id,
+    )
+    await publish_conversation(
+        session, business_id=business_id, conversation=conversation, redis=redis
+    )
+
     if resolution.outcome == ResolveOutcome.conflict:
         # A conflict is shown to staff, never resolved by guessing (CG-10).
         return BubbleOutcome(
@@ -80,12 +95,18 @@ async def process_inbound_event(
             customer_id=None,
             link_customer_offered=True,
             conflict_id=resolution.conflict_id,
+            conversation_id=conversation.id,
             reason="identity_conflict",
         )
 
     if resolution.outcome != ResolveOutcome.matched or resolution.customer_id is None:
         # No confident match: no figures, and staff are offered the link action.
-        return BubbleOutcome(bubble=None, link_customer_offered=True, reason="no_match")
+        return BubbleOutcome(
+            bubble=None,
+            link_customer_offered=True,
+            conversation_id=conversation.id,
+            reason="no_match",
+        )
 
     customer_id = resolution.customer_id
 
@@ -96,7 +117,12 @@ async def process_inbound_event(
 
     if not qualifying:
         # A first-time buyer: no bubble, no label (CG-T02).
-        return BubbleOutcome(bubble=None, customer_id=customer_id, reason="not_returning")
+        return BubbleOutcome(
+            bubble=None,
+            customer_id=customer_id,
+            conversation_id=conversation.id,
+            reason="not_returning",
+        )
 
     bubble = await _upsert_bubble(
         session,
@@ -113,6 +139,7 @@ async def process_inbound_event(
         bubble=bubble,
         customer_id=customer_id,
         is_returning_customer=True,
+        conversation_id=conversation.id,
     )
 
 

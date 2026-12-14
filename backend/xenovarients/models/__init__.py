@@ -20,10 +20,14 @@ from xenovarients.models.customer import (
 )
 from xenovarients.models.embedding import EmbeddingChunk, EmbeddingDocument
 from xenovarients.models.messaging import (
+    AiMessageDraft,
     BubbleState,
     Channel,
     ContactPermission,
+    Conversation,
+    ConversationState,
     CustomerBubble,
+    DraftStatus,
     IdentityConflict,
     IdentityMethod,
     InboundMessageEvent,
@@ -87,6 +91,7 @@ from xenovarients.models.workspace import (
 
 __all__ = [
     "AdAccountConnection",
+    "AiMessageDraft",
     "AdInsightSnapshot",
     "AdObjective",
     "AdScope",
@@ -108,10 +113,13 @@ __all__ = [
     "CollaborationSuggestion",
     "ConsentState",
     "ContactPermission",
+    "Conversation",
+    "ConversationState",
     "Customer",
     "CustomerBubble",
     "CustomerOrder",
     "DeliveryAttempt",
+    "DraftStatus",
     "EmbeddingChunk",
     "EmbeddingDocument",
     "FaqAlias",

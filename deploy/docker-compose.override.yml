@@ -52,9 +52,15 @@ services:
     profiles: ["app"]
     ports:
       - "80:80"
+      - "443:443"
     volumes:
       # `z` relabels the file for SELinux hosts (Oracle Linux, RHEL, Fedora).
       - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro,z
+      # The certificate issued by `VPS_config/setup_tls.sh`. Meta requires HTTPS
+      # for the OAuth redirect and for webhook delivery.
+      - ./deploy/certs:/etc/letsencrypt:ro,z
+      # The HTTP-01 challenge root certbot writes into during issuance.
+      - ./deploy/acme:/var/www/certbot:ro,z
     depends_on:
       - frontend
       - api

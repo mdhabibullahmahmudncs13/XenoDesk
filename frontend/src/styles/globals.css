@@ -1979,6 +1979,42 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; background: r
 .msg-send-btn:hover:not(:disabled) { background: var(--brand-hover); }
 .msg-send-btn:disabled { opacity: .55; cursor: not-allowed; }
 
+.msg-channel-chip {
+  display: inline-flex;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+.msg-bubble-out.is-failed { border-color: var(--danger); color: var(--danger); }
+.msg-draft {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 12px;
+  border: 1px solid var(--brand-border);
+  border-radius: 12px;
+  background: var(--brand-pale);
+}
+.msg-draft-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+.msg-draft-head .eyebrow { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
+.msg-draft-body {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 14px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.msg-draft-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
 .msg-context-pane {
   border-left: 1px solid var(--border);
   background: var(--surface);

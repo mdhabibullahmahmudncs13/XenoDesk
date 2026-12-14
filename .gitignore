@@ -30,6 +30,13 @@ redis_data/
 *.sqlite3
 *.db
 
+# VPS deployment scratch — local only
+VPS_config/
+
+# TLS material — private keys and ACME state never belong in git
+deploy/certs/
+deploy/acme/
+
 # Editor / OS
 .vscode/
 .idea/

@@ -199,11 +199,13 @@ class MessengerAdapter:
     channel = "messenger"
     _MEDIA_TYPES = frozenset({"image", "audio", "video", "file"})
 
-    def __init__(self, page_access_token: str | None = None) -> None:
+    def __init__(self, page_access_token: str | None = None, channel: str | None = None) -> None:
         settings = get_settings()
         self.page_access_token = (
             page_access_token if page_access_token is not None else settings.meta_page_access_token
         )
+        if channel is not None:
+            self.channel = channel
 
     def eligibility(self) -> str | None:
         if not self.page_access_token:
@@ -260,6 +262,11 @@ class WhatsappAdapter:
     A business-initiated message needs an approved template. The template name and
     its parameters are part of the message body, so the adapter takes them
     explicitly rather than guessing from the body text.
+
+    A *reply* to an inbound message does not need a template: inside the 24-hour
+    customer service window the Cloud API accepts a free-form text message. That
+    is what ``reply_mode`` selects, and it is why a template name is no longer
+    required for the adapter to be eligible.
     """
 
     channel = "whatsapp"
@@ -269,17 +276,19 @@ class WhatsappAdapter:
         access_token: str | None = None,
         phone_number_id: str | None = None,
         template_name: str | None = None,
+        reply_mode: bool = False,
     ) -> None:
         self.access_token = access_token
         self.phone_number_id = phone_number_id
         self.template_name = template_name
+        self.reply_mode = reply_mode
 
     def eligibility(self) -> str | None:
         if not self.access_token:
             return "whatsapp_token_not_configured"
         if not self.phone_number_id:
             return "whatsapp_phone_number_not_configured"
-        if not self.template_name:
+        if not self.template_name and not self.reply_mode:
             return "whatsapp_template_not_configured"
         return None
 
@@ -288,16 +297,24 @@ class WhatsappAdapter:
         if reason is not None:
             return SendResult(ok=False, error_code=reason)
 
-        payload: dict[str, Any] = {
-            "messaging_product": "whatsapp",
-            "to": to_address,
-            "type": "template",
-            "template": {
-                "name": self.template_name,
-                "language": {"code": "en"},
-                "body": [{"type": "TEXT", "text": body}],
-            },
-        }
+        if self.template_name and not self.reply_mode:
+            payload: dict[str, Any] = {
+                "messaging_product": "whatsapp",
+                "to": to_address,
+                "type": "template",
+                "template": {
+                    "name": self.template_name,
+                    "language": {"code": "en"},
+                    "body": [{"type": "TEXT", "text": body}],
+                },
+            }
+        else:
+            payload = {
+                "messaging_product": "whatsapp",
+                "to": to_address,
+                "type": "text",
+                "text": {"body": body},
+            }
         status, response = _post(
             f"{WHATSAPP_SEND_URL}?phone_number_id={self.phone_number_id}",
             headers={
@@ -325,6 +342,7 @@ def build_adapters() -> dict[str, Any]:
         "email": EmailAdapter(),
         "sms": SmsAdapter(),
         "messenger": MessengerAdapter(),
+        "instagram": MessengerAdapter(channel="instagram"),
         "whatsapp": WhatsappAdapter(),
     }
 

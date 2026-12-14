@@ -43,6 +43,24 @@ class ValidatedAnswer:
     outcome: str
 
 
+class ReplyDraft(BaseModel):
+    """Structured response requested from Ollama for a customer-facing reply draft."""
+
+    reply: str = Field(min_length=1, max_length=2000)
+    grounded: bool = False
+    used_facts: list[str] = Field(default_factory=list, max_length=16)
+
+
+@dataclass(frozen=True)
+class ValidatedReply:
+    """A customer-facing reply draft that passed validation."""
+
+    reply: str
+    grounded: bool
+    used_facts: list[str]
+    outcome: str
+
+
 def _is_phone_or_id_candidate(raw: str) -> bool:
     if _UUID_RE.match(raw) or _ISO_DATE_RE.match(raw):
         return False
@@ -63,6 +81,17 @@ def contains_direct_identifier(text: str) -> bool:
     if _EMAIL_RE.search(text):
         return True
     return any(_is_phone_or_id_candidate(m.group(0)) for m in _PHONE_OR_ID_RE.finditer(text))
+
+
+def identifiers_in(text: str) -> set[str]:
+    """Every email address and phone number a piece of text contains."""
+    found = {match.group(0) for match in _EMAIL_RE.finditer(text)}
+    found.update(
+        match.group(0)
+        for match in _PHONE_OR_ID_RE.finditer(text)
+        if _is_phone_or_id_candidate(match.group(0))
+    )
+    return found
 
 
 def escape_prompt_delimiters(text: str) -> str:
@@ -178,4 +207,75 @@ def validate_grounded_answer(
         abstained=False,
         evidence_ids=cleaned_ids,
         outcome="ai_grounded",
+    )
+
+
+def _normalise_identifier(raw: str) -> str:
+    """The comparable form of an identifier — digits for a phone, lower case for an email."""
+    text = raw.strip()
+    if _EMAIL_RE.fullmatch(text):
+        return text.lower()
+    return "".join(ch for ch in text if ch.isdigit())
+
+
+def validate_reply_draft(
+    raw: str,
+    *,
+    allowed_identifiers: frozenset[str],
+) -> ValidatedReply:
+    """Validate a model-produced customer reply.
+
+    Unlike :func:`validate_grounded_answer`, a customer reply may contain a phone
+    number or an email address — the customer's own — so the rule is not "no
+    identifiers" but "no identifiers other than the ones the thread already
+    contains". An identifier the model invented is redacted in place and the draft
+    is marked ungrounded so a human writes it instead.
+
+    The reply itself is never replaced wholesale: a customer asking for the shop's
+    number needs a usable answer, not a fallback sentence.
+    """
+    try:
+        parsed = _extract_json_object(raw)
+        model_out = ReplyDraft.model_validate(parsed)
+    except (ValueError, ValidationError):
+        return ValidatedReply(
+            reply="",
+            grounded=False,
+            used_facts=[],
+            outcome="invalid_model_output",
+        )
+
+    allowed = {_normalise_identifier(item) for item in allowed_identifiers if item}
+    reply = model_out.reply.strip()
+    grounded = model_out.grounded
+    outcome = "ai_grounded" if grounded else "ai_abstained"
+
+    # An email the thread does not already contain is replaced; a phone likewise.
+    def _redact_email(match: re.Match[str]) -> str:
+        nonlocal grounded, outcome
+        if _normalise_identifier(match.group(0)) in allowed:
+            return match.group(0)
+        grounded = False
+        outcome = "identifier_redacted"
+        return "[REDACTED]"
+
+    def _redact_phone(match: re.Match[str]) -> str:
+        nonlocal grounded, outcome
+        candidate = match.group(0)
+        if not _is_phone_or_id_candidate(candidate):
+            return candidate
+        if _normalise_identifier(candidate) in allowed:
+            return candidate
+        grounded = False
+        outcome = "identifier_redacted"
+        return "[REDACTED]"
+
+    reply = _EMAIL_RE.sub(_redact_email, reply)
+    reply = _PHONE_OR_ID_RE.sub(_redact_phone, reply)
+
+    return ValidatedReply(
+        reply=reply,
+        grounded=grounded,
+        used_facts=[str(fact) for fact in model_out.used_facts][:16],
+        outcome=outcome,
     )

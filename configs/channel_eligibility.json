@@ -6,6 +6,7 @@
     "email": true,
     "sms": true,
     "messenger": false,
+    "instagram": false,
     "whatsapp": false
   },
   "channels": {
@@ -30,6 +31,14 @@
       "max_message_length": 2000,
       "can_reach_unresponsive_customer": false,
       "notes": "Outside the free-reply window a message needs a message tag; tag categories and their rules must be verified before enabling."
+    },
+    "instagram": {
+      "requires_consent": true,
+      "requires_verified_identity_link": true,
+      "free_reply_window_hours": 24,
+      "max_message_length": 2000,
+      "can_reach_unresponsive_customer": false,
+      "notes": "Same 24-hour free-reply window as Messenger. Instagram messaging sends through the linked Facebook Page."
     },
     "whatsapp": {
       "requires_consent": true,

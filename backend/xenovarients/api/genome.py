@@ -23,7 +23,7 @@ from xenovarients.api.deps import Principal, get_principal, get_tenant_session, 
 from xenovarients.api.errors import BadRequest, Conflict, NotFound
 from xenovarients.api.pagination import Page
 from xenovarients.models.customer import Customer, CustomerOrder, OrderItem, Product
-from xenovarients.models.messaging import IdentityMethod
+from xenovarients.models.messaging import Conversation, IdentityMethod
 from xenovarients.models.platform import JobState, JobType, ScheduledJob
 from xenovarients.models.tenancy import AuditLog, Business
 from xenovarients.platform.genome import (
@@ -659,6 +659,40 @@ async def get_co_purchases(
     )
 
 
+async def _merge_inbox_thread(
+    session: AsyncSession,
+    *,
+    business_id: uuid.UUID,
+    channel: str,
+    channel_user_id: str,
+    customer_id: uuid.UUID,
+) -> None:
+    """Re-key the anonymous inbox thread for this identity onto the customer.
+
+    Without this the customer's messages would show up twice in the inbox: once
+    under the anonymous key and once under the customer.
+    """
+    from xenovarients.platform.inbox import merge_conversation_into_customer, thread_key_for
+
+    anonymous_key = thread_key_for(
+        customer_id=None, channel=channel, channel_user_id=channel_user_id
+    )
+    conversation = await session.scalar(
+        select(Conversation).where(
+            Conversation.business_id == business_id,
+            Conversation.thread_key == anonymous_key,
+        )
+    )
+    if conversation is None:
+        return
+    await merge_conversation_into_customer(
+        session,
+        business_id=business_id,
+        conversation_id=conversation.id,
+        customer_id=customer_id,
+    )
+
+
 @router.post("/customers/{customer_id}/link-identity", status_code=201)
 async def link_identity(
     customer_id: uuid.UUID,
@@ -697,6 +731,16 @@ async def link_identity(
         )
     except IdentityAlreadyLinked as exc:
         raise Conflict(str(exc)) from exc
+
+    # The inbox thread for this identity was anonymous until now. Linking the
+    # identity re-keys it onto the customer, so the thread does not appear twice.
+    await _merge_inbox_thread(
+        session,
+        business_id=principal.business_id,
+        channel=body.channel,
+        channel_user_id=body.channel_user_id,
+        customer_id=customer_id,
+    )
     await session.commit()
 
     return LinkIdentityOut(

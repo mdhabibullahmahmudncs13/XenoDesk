@@ -159,8 +159,10 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
       });
 
     const refreshCounts = () => {
-      fetchApi<{ items: Array<{ state: string }> }>("/api/v1/customer-genome/returning-bubbles")
-        .then((res) => setBubbleCount(res.items.filter((item) => item.state === "new").length))
+      fetchApi<{ items: Array<{ unread_count: number }> }>("/api/v1/inbox/conversations?limit=100")
+        .then((res) =>
+          setBubbleCount(res.items.filter((item) => item.unread_count > 0).length),
+        )
         .catch(() => undefined);
       fetchApi<{ items: Array<{ kind: string }> }>("/api/v1/notifications?limit=200&unread_only=true")
         .then((res) => setUnreadNotifications(filterManagementNotifications(res.items).length))
@@ -170,7 +172,11 @@ export function AppShell({ children }: Readonly<{ children: React.ReactNode }>) 
     refreshCounts();
     const unsubscribe = subscribeToEvents(
       (event) => {
-        if (event.type.startsWith("bubble.") || event.type.startsWith("notification.")) {
+        if (
+          event.type.startsWith("conversation.") ||
+          event.type.startsWith("bubble.") ||
+          event.type.startsWith("notification.")
+        ) {
           refreshCounts();
         }
       },

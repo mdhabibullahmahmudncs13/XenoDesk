@@ -9,7 +9,6 @@ from datetime import UTC, datetime
 from xenovarients.platform.market import facebook, metrics
 from xenovarients.platform.market.daraz import parse_listings, parse_sold
 from xenovarients.platform.market.types import (
-    FacebookAdItem,
     FacebookAdSummary,
     MarketListing,
     RelatedQuery,

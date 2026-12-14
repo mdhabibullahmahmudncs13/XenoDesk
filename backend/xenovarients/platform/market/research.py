@@ -141,7 +141,8 @@ async def run_research(keyword: str) -> dict[str, Any]:
             "facebook_ads",
             "Facebook / Meta Ad Library",
             "external",
-            "Direct search link for active Bangladesh ads in Meta Ad Library (BD commercial ads are web-only).",
+            "Direct search link for active Bangladesh ads in Meta Ad Library "
+            "(BD commercial ads are web-only).",
             fb_web_url,
         ),
     ]

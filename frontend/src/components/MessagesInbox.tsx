@@ -3,52 +3,65 @@
 import { FormEvent, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { MessageSquare, Search, Send } from "lucide-react";
+import { Bot, MessageSquare, Search, Send, Sparkles } from "lucide-react";
 import { fetchApi, subscribeToEvents } from "../lib/api";
 import { contactOf, formatDate, formatDateTime, formatMoney } from "../lib/format";
 
-type BubbleAttachment = {
-  index: number;
+type Attachment = {
+  index?: number;
   type: string;
   mime_type: string | null;
-  status: string;
+  status?: string;
   extracted_text: string | null;
   media_url: string | null;
 };
 
-type BubbleMessage = {
+type ThreadMessage = {
   id: string;
+  direction: "inbound" | "outbound";
   channel: string;
   content: string | null;
   received_at: string;
-  attachments: BubbleAttachment[];
-};
-
-type OutboundMessage = {
-  id: string;
-  channel: string;
-  content: string;
-  sent_at: string;
-  ok: boolean;
+  attachments: Attachment[];
+  status: string | null;
+  provider_message_id: string | null;
   error_code: string | null;
 };
 
-type Bubble = {
+type Draft = {
   id: string;
-  customer: { id: string; name: string | null; initials: string | null };
-  is_returning_customer: boolean;
   conversation_id: string;
   channel: string;
-  state: string;
-  previous_order_count: number;
-  total_purchase_amount: string;
+  reply: string;
+  status: string;
+  grounded: boolean;
+  outcome: string | null;
+  used_facts: string[];
+  model: string | null;
+  created_at: string;
+};
+
+type Conversation = {
+  id: string;
+  customer: { id: string | null; name: string | null; initials: string | null };
+  is_returning_customer: boolean;
+  order_count: number;
+  total_spend: string;
   currency: string;
-  last_purchase_date: string | null;
+  last_purchase_at: string | null;
+  channels: string[];
+  channel_user_ids: Record<string, string>;
   last_message_at: string;
   last_message_preview: string | null;
-  data_as_of: string;
+  state: string;
   link_customer_offered: boolean;
-  history_url: string | null;
+  unread_count: number;
+};
+
+type ChannelStatus = {
+  channel: string;
+  connected: boolean;
+  label: string;
 };
 
 type HistoryEntry = {
@@ -95,7 +108,11 @@ type CustomerMatch = {
   order_count: number;
 };
 
-type FilterTab = "all" | "messenger" | "unread" | "unresolved";
+const CHANNEL_LABELS: Record<string, string> = {
+  messenger: "Messenger",
+  instagram: "Instagram",
+  whatsapp: "WhatsApp",
+};
 
 const QUICK_REPLIES = [
   "Back in stock!",
@@ -121,21 +138,27 @@ function MessagesInboxView() {
   const params = useSearchParams();
   const threadParam = params.get("thread");
 
-  const [bubbles, setBubbles] = useState<Bubble[]>([]);
+  const [threads, setThreads] = useState<Conversation[]>([]);
+  const [channels, setChannels] = useState<ChannelStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(threadParam);
-  const [filter, setFilter] = useState<FilterTab>("all");
+  const [channelFilter, setChannelFilter] = useState<string>("all");
+  const [showUnread, setShowUnread] = useState(false);
+  const [showUnresolved, setShowUnresolved] = useState(false);
   const [query, setQuery] = useState("");
 
-  const [messagesByBubble, setMessagesByBubble] = useState<Record<string, BubbleMessage[]>>({});
-  const [sentByBubble, setSentByBubble] = useState<Record<string, OutboundMessage[]>>({});
+  const [timeline, setTimeline] = useState<ThreadMessage[]>([]);
+  const [draft, setDraft] = useState<Draft | null>(null);
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
   const [threadLoading, setThreadLoading] = useState(false);
 
   const [replyText, setReplyText] = useState("");
   const [replyBusy, setReplyBusy] = useState(false);
   const [replyError, setReplyError] = useState("");
+
+  const [draftBusy, setDraftBusy] = useState(false);
+  const [draftError, setDraftError] = useState("");
 
   const [history, setHistory] = useState<CustomerHistoryResponse | null>(null);
   const [waitingGroups, setWaitingGroups] = useState<WaitingGroup[]>([]);
@@ -176,56 +199,74 @@ function MessagesInboxView() {
     }
   }, []);
 
-  const loadBubbles = useCallback(async () => {
+  const loadThreads = useCallback(async () => {
     try {
-      const res = await fetchApi<{ items: Bubble[] }>("/api/v1/customer-genome/returning-bubbles?limit=100");
-      setBubbles(res.items);
+      const res = await fetchApi<{ items: Conversation[] }>("/api/v1/inbox/conversations?limit=100");
+      setThreads(res.items);
       setError("");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Unable to load customer messages.");
+      setError(reason instanceof Error ? reason.message : "Unable to load conversations.");
     } finally {
       setLoading(false);
     }
   }, []);
 
+  const loadChannels = useCallback(async () => {
+    try {
+      const res = await fetchApi<ChannelStatus[]>("/api/v1/inbox/channels");
+      setChannels(res);
+    } catch {
+      // The filter falls back to the channels present on the threads.
+    }
+  }, []);
+
   useEffect(() => {
-    void loadBubbles();
+    void loadThreads();
+    void loadChannels();
     const unsubscribe = subscribeToEvents(
       (event) => {
-        if (event.type.startsWith("bubble.")) void loadBubbles();
+        if (
+          event.type.startsWith("conversation.") ||
+          event.type.startsWith("bubble.") ||
+          event.type.startsWith("ai_draft.")
+        ) {
+          void loadThreads();
+        }
       },
-      () => void loadBubbles(),
+      () => void loadThreads(),
     );
-    const timer = window.setInterval(() => void loadBubbles(), 30000);
+    const timer = window.setInterval(() => void loadThreads(), 30000);
     return () => {
       unsubscribe();
       window.clearInterval(timer);
     };
-  }, [loadBubbles]);
+  }, [loadThreads]);
 
   useEffect(() => {
     if (threadParam) {
       setSelectedId(threadParam);
-    } else if (!selectedId && bubbles.length > 0) {
-      setSelectedId(bubbles[0].id);
+    } else if (!selectedId && threads.length > 0) {
+      setSelectedId(threads[0].id);
     }
-  }, [threadParam, bubbles, selectedId]);
+  }, [threadParam, threads, selectedId]);
 
   const selected = useMemo(
-    () => bubbles.find((b) => b.id === selectedId) ?? null,
-    [bubbles, selectedId],
+    () => threads.find((t) => t.id === selectedId) ?? null,
+    [threads, selectedId],
   );
 
-  const loadMessages = useCallback(
-    async (bubbleId: string) => {
+  const loadThread = useCallback(
+    async (conversationId: string) => {
       setThreadLoading(true);
       try {
-        const list = await fetchApi<BubbleMessage[]>(
-          `/api/v1/customer-genome/returning-bubbles/${bubbleId}/messages`,
-        );
-        setMessagesByBubble((prev) => ({ ...prev, [bubbleId]: list }));
-        for (const msg of list) {
-          for (const att of msg.attachments) {
+        const res = await fetchApi<{
+          messages: ThreadMessage[];
+          draft: Draft | null;
+        }>(`/api/v1/inbox/conversations/${conversationId}`);
+        setTimeline(res.messages ?? []);
+        setDraft(res.draft ?? null);
+        for (const msg of res.messages ?? []) {
+          for (const att of msg.attachments ?? []) {
             if (att.media_url && (att.type === "image" || att.type === "audio" || att.type === "video")) {
               void loadBlobUrl(att.media_url);
             }
@@ -240,14 +281,14 @@ function MessagesInboxView() {
     [loadBlobUrl],
   );
 
-  const markSeen = useCallback(async (bubbleId: string) => {
+  const markSeen = useCallback(async (conversationId: string) => {
     try {
-      await fetchApi(`/api/v1/customer-genome/returning-bubbles/${bubbleId}`, {
+      await fetchApi(`/api/v1/inbox/conversations/${conversationId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ state: "seen" }),
+        body: JSON.stringify({ state: "read" }),
       });
-      setBubbles((prev) => prev.map((b) => (b.id === bubbleId ? { ...b, state: "seen" } : b)));
+      setThreads((prev) => prev.map((t) => (t.id === conversationId ? { ...t, unread_count: 0 } : t)));
     } catch {
       // Non-blocking
     }
@@ -256,17 +297,18 @@ function MessagesInboxView() {
   useEffect(() => {
     if (!selected) return;
     setReplyError("");
+    setDraftError("");
     setLinkMatches([]);
     setLinkStatus("");
-    void loadMessages(selected.id);
-    if (selected.state === "new") void markSeen(selected.id);
+    void loadThread(selected.id);
+    if (selected.unread_count > 0) void markSeen(selected.id);
 
     let active = true;
     setContextLoading(true);
     setHistory(null);
     setWaitingGroups([]);
 
-    if (selected.is_returning_customer) {
+    if (selected.is_returning_customer && selected.customer.id) {
       Promise.all([
         fetchApi<CustomerHistoryResponse>(
           `/api/v1/customers/${encodeURIComponent(selected.customer.id)}/history?limit=5`,
@@ -290,24 +332,7 @@ function MessagesInboxView() {
     return () => {
       active = false;
     };
-  }, [selected, loadMessages, markSeen]);
-
-  const timeline = useMemo(() => {
-    if (!selected) return [];
-    const inbound = (messagesByBubble[selected.id] ?? []).map((m) => ({
-      kind: "in" as const,
-      id: m.id,
-      timestamp: m.received_at,
-      msg: m,
-    }));
-    const outbound = (sentByBubble[selected.id] ?? []).map((m) => ({
-      kind: "out" as const,
-      id: m.id,
-      timestamp: m.sent_at,
-      msg: m,
-    }));
-    return [...inbound, ...outbound].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
-  }, [selected, messagesByBubble, sentByBubble]);
+  }, [selected, loadThread, markSeen]);
 
   useEffect(() => {
     if (timeline.length > 0) {
@@ -322,35 +347,43 @@ function MessagesInboxView() {
     el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
   }, [replyText]);
 
-  const filteredBubbles = useMemo(() => {
+  const filteredThreads = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return bubbles.filter((b) => {
-      if (filter === "messenger" && b.channel !== "messenger") return false;
-      if (filter === "unread" && b.state !== "new") return false;
-      if (filter === "unresolved" && b.is_returning_customer) return false;
+    return threads.filter((t) => {
+      if (channelFilter !== "all" && !t.channels.includes(channelFilter)) return false;
+      if (showUnread && t.unread_count === 0) return false;
+      if (showUnresolved && t.is_returning_customer) return false;
       if (!q) return true;
-      const name = (b.customer.name ?? "").toLowerCase();
-      const conv = b.conversation_id.toLowerCase();
-      const preview = (b.last_message_preview ?? "").toLowerCase();
-      return name.includes(q) || conv.includes(q) || preview.includes(q);
+      const name = (t.customer.name ?? "").toLowerCase();
+      const preview = (t.last_message_preview ?? "").toLowerCase();
+      return name.includes(q) || preview.includes(q);
     });
-  }, [bubbles, filter, query]);
+  }, [threads, channelFilter, showUnread, showUnresolved, query]);
 
-  function selectThread(bubble: Bubble) {
-    setSelectedId(bubble.id);
-    router.replace(`/messages?thread=${encodeURIComponent(bubble.id)}`, { scroll: false });
+  const filterChannels = useMemo(() => {
+    const known = new Set<string>();
+    channels.forEach((c) => known.add(c.channel));
+    threads.forEach((t) => t.channels.forEach((c) => known.add(c)));
+    return [...known];
+  }, [channels, threads]);
+
+  const anyChannelConnected = channels.some((c) => c.connected);
+
+  function selectThread(thread: Conversation) {
+    setSelectedId(thread.id);
+    router.replace(`/messages?thread=${encodeURIComponent(thread.id)}`, { scroll: false });
   }
 
   async function sendReply(event?: FormEvent) {
     event?.preventDefault();
-    if (!selected || selected.channel !== "messenger") return;
+    if (!selected) return;
     const trimmed = replyText.trim();
     if (!trimmed || replyBusy) return;
     setReplyBusy(true);
     setReplyError("");
     try {
       const res = await fetchApi<{ ok: boolean; error_code: string | null }>(
-        `/api/v1/customer-genome/returning-bubbles/${selected.id}/reply`,
+        `/api/v1/inbox/conversations/${selected.id}/reply`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -359,27 +392,76 @@ function MessagesInboxView() {
       );
       if (res.ok) {
         setReplyText("");
-        setSentByBubble((prev) => ({
-          ...prev,
-          [selected.id]: [
-            ...(prev[selected.id] ?? []),
-            {
-              id: `out-${Date.now()}`,
-              channel: selected.channel,
-              content: trimmed,
-              sent_at: new Date().toISOString(),
-              ok: true,
-              error_code: null,
-            },
-          ],
-        }));
+        await loadThread(selected.id);
+        await loadThreads();
       } else {
-        setReplyError(res.error_code ?? "Unable to send Messenger reply.");
+        setReplyError(res.error_code ?? "Unable to send the reply.");
       }
     } catch (reason) {
       setReplyError(reason instanceof Error ? reason.message : "Failed to send reply.");
     } finally {
       setReplyBusy(false);
+    }
+  }
+
+  async function sendDraft() {
+    if (!selected || !draft || replyBusy) return;
+    const trimmed = draft.reply.trim();
+    if (!trimmed) return;
+    setReplyBusy(true);
+    setReplyError("");
+    try {
+      const res = await fetchApi<{ ok: boolean; error_code: string | null }>(
+        `/api/v1/inbox/conversations/${selected.id}/reply`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ body: trimmed, draft_id: draft.id }),
+        },
+      );
+      if (res.ok) {
+        await loadThread(selected.id);
+        await loadThreads();
+      } else {
+        setReplyError(res.error_code ?? "Unable to send the draft.");
+      }
+    } catch (reason) {
+      setReplyError(reason instanceof Error ? reason.message : "Failed to send the draft.");
+    } finally {
+      setReplyBusy(false);
+    }
+  }
+
+  async function dismissDraft() {
+    if (!draft) return;
+    try {
+      await fetchApi(`/api/v1/inbox/drafts/${draft.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "dismissed" }),
+      });
+      setDraft(null);
+    } catch (reason) {
+      setDraftError(reason instanceof Error ? reason.message : "Unable to dismiss the draft.");
+    }
+  }
+
+  async function requestDraft() {
+    if (!selected || draftBusy) return;
+    setDraftBusy(true);
+    setDraftError("");
+    try {
+      const res = await fetchApi<Draft>(`/api/v1/inbox/conversations/${selected.id}/draft`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      setDraft(res);
+      setReplyText(res.reply);
+    } catch (reason) {
+      setDraftError(reason instanceof Error ? reason.message : "AI drafting is unavailable.");
+    } finally {
+      setDraftBusy(false);
     }
   }
 
@@ -407,17 +489,18 @@ function MessagesInboxView() {
     setLinkBusy(true);
     setLinkStatus("");
     try {
-      await fetchApi(`/api/v1/customers/${encodeURIComponent(customerId)}/link-identity`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          channel: selected.channel,
-          channel_user_id: selected.conversation_id,
-        }),
-      });
+      // One identity link per channel the thread carries.
+      for (const [channel, channelUserId] of Object.entries(selected.channel_user_ids)) {
+        await fetchApi(`/api/v1/customers/${encodeURIComponent(customerId)}/link-identity`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ channel, channel_user_id: channelUserId }),
+        });
+      }
       setLinkStatus("Customer linked.");
       setLinkMatches([]);
-      await loadBubbles();
+      await loadThreads();
+      await loadThread(selected.id);
     } catch (err) {
       setLinkStatus(err instanceof Error ? err.message : "Unable to link customer.");
     } finally {
@@ -432,27 +515,64 @@ function MessagesInboxView() {
         <div className="msg-list-head">
           <div className="msg-list-title-row">
             <h1>Messages</h1>
-            <span className="chip">{bubbles.length}</span>
+            <span className="chip">{threads.length}</span>
           </div>
           <div className="msg-filters" role="group" aria-label="Filter conversations">
-            {(
-              [
-                ["all", "All"],
-                ["messenger", "Messenger"],
-                ["unread", "Unread"],
-                ["unresolved", "Unresolved"],
-              ] as const
-            ).map(([key, label]) => (
+            <button
+              type="button"
+              className={
+                channelFilter === "all" && !showUnread && !showUnresolved
+                  ? "msg-filter-pill is-active"
+                  : "msg-filter-pill"
+              }
+              aria-pressed={channelFilter === "all" && !showUnread && !showUnresolved}
+              onClick={() => {
+                setChannelFilter("all");
+                setShowUnread(false);
+                setShowUnresolved(false);
+              }}
+            >
+              All
+            </button>
+            {filterChannels.map((channel) => (
               <button
-                key={key}
+                key={channel}
                 type="button"
-                className={filter === key ? "msg-filter-pill is-active" : "msg-filter-pill"}
-                aria-pressed={filter === key}
-                onClick={() => setFilter(key)}
+                className={channelFilter === channel ? "msg-filter-pill is-active" : "msg-filter-pill"}
+                aria-pressed={channelFilter === channel}
+                onClick={() => {
+                  setChannelFilter(channel);
+                  setShowUnread(false);
+                  setShowUnresolved(false);
+                }}
               >
-                {label}
+                {CHANNEL_LABELS[channel] ?? channel}
               </button>
             ))}
+            <button
+              type="button"
+              className={showUnread ? "msg-filter-pill is-active" : "msg-filter-pill"}
+              aria-pressed={showUnread}
+              onClick={() => {
+                setShowUnread(!showUnread);
+                setShowUnresolved(false);
+                setChannelFilter("all");
+              }}
+            >
+              Unread
+            </button>
+            <button
+              type="button"
+              className={showUnresolved ? "msg-filter-pill is-active" : "msg-filter-pill"}
+              aria-pressed={showUnresolved}
+              onClick={() => {
+                setShowUnresolved(!showUnresolved);
+                setShowUnread(false);
+                setChannelFilter("all");
+              }}
+            >
+              Unresolved
+            </button>
           </div>
           <div className="msg-search-wrap">
             <Search size={14} className="msg-search-icon" aria-hidden="true" />
@@ -478,43 +598,60 @@ function MessagesInboxView() {
             <div className="msg-empty-pane error-text" role="alert">
               {error}
             </div>
-          ) : filteredBubbles.length === 0 ? (
+          ) : filteredThreads.length === 0 ? (
             <div className="msg-empty-pane muted" role="status">
-              No matching conversations.
+              {threads.length === 0 && !anyChannelConnected ? (
+                <>
+                  <p>No messaging channel is connected yet.</p>
+                  <Link className="rp-btn-outline" href="/settings/integrations">
+                    Connect Meta
+                  </Link>
+                </>
+              ) : (
+                "No matching conversations."
+              )}
             </div>
           ) : (
             <ul className="msg-thread-list">
-              {filteredBubbles.map((bubble) => {
-                const isActive = bubble.id === selected?.id;
-                const displayName = bubble.is_returning_customer
-                  ? bubble.customer.name ?? "Customer"
-                  : bubble.conversation_id || "Customer identity unresolved";
+              {filteredThreads.map((thread) => {
+                const isActive = thread.id === selected?.id;
+                const displayName =
+                  thread.customer.name ??
+                  Object.values(thread.channel_user_ids)[0] ??
+                  "Customer identity unresolved";
                 return (
-                  <li key={bubble.id}>
+                  <li key={thread.id}>
                     <button
                       type="button"
                       className={isActive ? "msg-thread-item is-active" : "msg-thread-item"}
                       aria-current={isActive ? "true" : undefined}
-                      onClick={() => selectThread(bubble)}
+                      onClick={() => selectThread(thread)}
                     >
                       <span className="msg-avatar" aria-hidden="true">
-                        {bubble.customer.initials ?? "?"}
+                        {thread.customer.initials ?? "?"}
                       </span>
                       <span className="msg-thread-meta">
                         <span className="msg-thread-top">
                           <strong className="msg-thread-name">{displayName}</strong>
-                          <span className="msg-thread-time">{formatRelative(bubble.last_message_at)}</span>
+                          <span className="msg-thread-time">{formatRelative(thread.last_message_at)}</span>
                         </span>
                         <span className="msg-thread-badges">
-                          {bubble.is_returning_customer ? (
-                            <span className="msg-mini-chip">Returning customer</span>
+                          {thread.channels.map((channel) => (
+                            <span key={channel} className="msg-channel-chip">
+                              {CHANNEL_LABELS[channel] ?? channel}
+                            </span>
+                          ))}
+                          {thread.is_returning_customer ? (
+                            <span className="msg-mini-chip">Returning</span>
                           ) : (
                             <span className="msg-mini-chip is-muted">Unresolved</span>
                           )}
-                          {bubble.state === "new" && <span className="msg-unread-dot" aria-label="Unread" />}
+                          {thread.unread_count > 0 && (
+                            <span className="msg-unread-dot" aria-label="Unread" />
+                          )}
                         </span>
                         <span className="msg-thread-preview">
-                          {bubble.last_message_preview || "No preview"}
+                          {thread.last_message_preview || "No preview"}
                         </span>
                       </span>
                     </button>
@@ -542,33 +679,31 @@ function MessagesInboxView() {
                   {selected.customer.initials ?? "?"}
                 </span>
                 <div>
-                  <h2>
-                    {selected.is_returning_customer
-                      ? selected.customer.name ?? "Customer"
-                      : "Customer identity unresolved"}
-                  </h2>
+                  <h2>{selected.customer.name ?? "Customer identity unresolved"}</h2>
                   <p className="muted">
                     {selected.is_returning_customer
-                      ? `${selected.previous_order_count} orders · ${formatMoney(selected.total_purchase_amount, selected.currency)}`
-                      : `${selected.channel} · ${selected.conversation_id}`}
+                      ? `${selected.order_count} orders · ${formatMoney(selected.total_spend, selected.currency)}`
+                      : selected.channels.map((c) => CHANNEL_LABELS[c] ?? c).join(" · ")}
                   </p>
                 </div>
               </div>
               <div className="msg-chat-actions">
-                {selected.history_url && (
-                  <Link
-                    className="rp-btn-outline"
-                    href={`/customer-genome/history?customer_id=${encodeURIComponent(selected.customer.id)}`}
-                  >
-                    View history
-                  </Link>
+                {selected.customer.id && (
+                  <>
+                    <Link
+                      className="rp-btn-outline"
+                      href={`/customer-genome/history?customer_id=${encodeURIComponent(selected.customer.id)}`}
+                    >
+                      View history
+                    </Link>
+                    <Link
+                      className="rp-btn-outline"
+                      href={`/customer-genome/product-interests?customer_id=${encodeURIComponent(selected.customer.id)}`}
+                    >
+                      Add to waiting list
+                    </Link>
+                  </>
                 )}
-                <Link
-                  className="rp-btn-outline"
-                  href={`/customer-genome/product-interests?customer_id=${encodeURIComponent(selected.customer.id)}`}
-                >
-                  Add to waiting list
-                </Link>
               </div>
             </header>
 
@@ -579,14 +714,14 @@ function MessagesInboxView() {
                 <p className="muted">No messages recorded for this thread yet.</p>
               ) : (
                 timeline.map((item) =>
-                  item.kind === "in" ? (
+                  item.direction === "inbound" ? (
                     <div key={item.id} className="msg-row is-in">
                       <div className="msg-bubble-in">
-                        {item.msg.content && <p>{item.msg.content}</p>}
-                        {item.msg.attachments.map((att) => {
+                        {item.content && <p>{item.content}</p>}
+                        {(item.attachments ?? []).map((att, index) => {
                           const blobUrl = att.media_url ? mediaUrls[att.media_url] : undefined;
                           return (
-                            <div key={`${item.id}-${att.index}`} className="bubble-media">
+                            <div key={`${item.id}-${index}`} className="bubble-media">
                               {att.type === "image" && blobUrl && (
                                 <img src={blobUrl} alt={att.extracted_text || "Customer image"} />
                               )}
@@ -599,15 +734,20 @@ function MessagesInboxView() {
                           );
                         })}
                       </div>
-                      <span className="msg-time">{formatDateTime(item.timestamp)}</span>
+                      <span className="msg-time">
+                        {formatDateTime(item.received_at)} · {CHANNEL_LABELS[item.channel] ?? item.channel}
+                      </span>
                     </div>
                   ) : (
                     <div key={item.id} className="msg-row is-out">
-                      <div className="msg-bubble-out">
-                        <p>{item.msg.content}</p>
+                      <div className={item.status === "failed" ? "msg-bubble-out is-failed" : "msg-bubble-out"}>
+                        <p>{item.content}</p>
                       </div>
                       <span className="msg-time">
-                        {formatDateTime(item.timestamp)} · Sent via Messenger
+                        {formatDateTime(item.received_at)} ·{" "}
+                        {item.status === "failed"
+                          ? `Failed${item.error_code ? `: ${item.error_code}` : ""}`
+                          : `Sent via ${CHANNEL_LABELS[item.channel] ?? item.channel}`}
                       </span>
                     </div>
                   ),
@@ -617,6 +757,47 @@ function MessagesInboxView() {
             </div>
 
             <footer className="msg-composer-wrap">
+              {draft && (
+                <div className="msg-draft">
+                  <div className="msg-draft-head">
+                    <span className="eyebrow">
+                      <Bot size={13} aria-hidden="true" /> AI draft
+                    </span>
+                    {draft.grounded ? (
+                      <span className="msg-mini-chip">Grounded</span>
+                    ) : (
+                      <span className="msg-mini-chip is-muted">Not grounded — review carefully</span>
+                    )}
+                    {draft.model && <span className="muted">{draft.model}</span>}
+                  </div>
+                  <textarea
+                    className="msg-draft-body"
+                    rows={3}
+                    value={draft.reply}
+                    onChange={(e) => setDraft({ ...draft, reply: e.target.value })}
+                  />
+                  <div className="msg-draft-actions">
+                    <button
+                      type="button"
+                      className="rp-btn-outline"
+                      onClick={() => void dismissDraft()}
+                      disabled={replyBusy}
+                    >
+                      Dismiss
+                    </button>
+                    <button
+                      type="button"
+                      className="msg-send-btn"
+                      onClick={() => void sendDraft()}
+                      disabled={replyBusy || !draft.reply.trim()}
+                    >
+                      <Send size={14} aria-hidden="true" />
+                      <span>{replyBusy ? "Sending…" : "Send draft"}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="msg-quick-chips" role="group" aria-label="Quick replies">
                 {QUICK_REPLIES.map((tpl) => (
                   <button
@@ -631,46 +812,53 @@ function MessagesInboxView() {
                     {tpl}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  className="msg-quick-chip"
+                  onClick={() => void requestDraft()}
+                  disabled={draftBusy}
+                >
+                  <Sparkles size={12} aria-hidden="true" /> {draftBusy ? "Drafting…" : "Draft with AI"}
+                </button>
               </div>
+              {draftError && (
+                <p className="error-text msg-reply-error" role="alert">
+                  {draftError}
+                </p>
+              )}
               {replyError && (
                 <p className="error-text msg-reply-error" role="alert">
                   {replyError}
                 </p>
               )}
-              {selected.channel !== "messenger" ? (
-                <p className="muted" style={{ fontSize: "13px", margin: 0 }}>
-                  Direct reply is currently supported for Messenger conversations only.
-                </p>
-              ) : (
-                <form className="msg-composer" onSubmit={(e) => void sendReply(e)}>
-                  <label className="visually-hidden" htmlFor="inbox-reply">
-                    Reply on Messenger
-                  </label>
-                  <textarea
-                    id="inbox-reply"
-                    ref={composerRef}
-                    rows={1}
-                    value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && !event.shiftKey) {
-                        event.preventDefault();
-                        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                        void sendReply();
-                      }
-                    }}
-                    placeholder="Reply on Messenger…"
-                  />
-                  <button
-                    type="submit"
-                    className="msg-send-btn"
-                    disabled={replyBusy || !replyText.trim()}
-                  >
-                    <Send size={14} aria-hidden="true" />
-                    <span>{replyBusy ? "Sending…" : "Send"}</span>
-                  </button>
-                </form>
-              )}
+              <form className="msg-composer" onSubmit={(e) => void sendReply(e)}>
+                <label className="visually-hidden" htmlFor="inbox-reply">
+                  Reply on this channel
+                </label>
+                <textarea
+                  id="inbox-reply"
+                  ref={composerRef}
+                  rows={1}
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                      void sendReply();
+                    }
+                  }}
+                  placeholder="Reply…"
+                />
+                <button
+                  type="submit"
+                  className="msg-send-btn"
+                  disabled={replyBusy || !replyText.trim()}
+                >
+                  <Send size={14} aria-hidden="true" />
+                  <span>{replyBusy ? "Sending…" : "Send"}</span>
+                </button>
+              </form>
             </footer>
           </>
         )}
@@ -684,55 +872,57 @@ function MessagesInboxView() {
           <div className="msg-context-stack">
             <div className="msg-context-block">
               <p className="eyebrow">Identity status</p>
-              <strong>Unresolved {selected.channel} sender</strong>
+              <strong>Unresolved sender</strong>
               <p className="muted" style={{ fontSize: "13px" }}>
-                Sender ID: <code>{selected.conversation_id}</code>
+                {Object.entries(selected.channel_user_ids).map(([channel, id]) => (
+                  <span key={channel} style={{ display: "block" }}>
+                    {CHANNEL_LABELS[channel] ?? channel}: <code>{id}</code>
+                  </span>
+                ))}
               </p>
             </div>
-            {selected.link_customer_offered && (
-              <div className="msg-context-block">
-                <strong>Link to a customer profile</strong>
-                <form className="rp-inline" onSubmit={(e) => void searchLinkCustomers(e)}>
-                  <label className="visually-hidden" htmlFor="link-search">
-                    Search customer by name or phone
-                  </label>
-                  <input
-                    id="link-search"
-                    className="rp-input"
-                    type="search"
-                    value={linkQuery}
-                    onChange={(e) => setLinkQuery(e.target.value)}
-                    placeholder="Name or phone…"
-                  />
-                  <button className="rp-btn-outline" type="submit" disabled={linkBusy}>
-                    Find
-                  </button>
-                </form>
-                {linkMatches.length > 0 && (
-                  <ul className="cg-matches">
-                    {linkMatches.map((c) => (
-                      <li key={c.id}>
-                        <button
-                          type="button"
-                          disabled={linkBusy}
-                          onClick={() => void linkCustomerToThread(c.id)}
-                        >
-                          <strong>{c.name ?? "Unnamed customer"}</strong>
-                          <span className="muted">
-                            {contactOf(c) ?? "No contact"} · {c.order_count} orders
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {linkStatus && (
-                  <p className="muted" role="status" style={{ fontSize: "12px" }}>
-                    {linkStatus}
-                  </p>
-                )}
-              </div>
-            )}
+            <div className="msg-context-block">
+              <strong>Link to a customer profile</strong>
+              <form className="rp-inline" onSubmit={(e) => void searchLinkCustomers(e)}>
+                <label className="visually-hidden" htmlFor="link-search">
+                  Search customer by name or phone
+                </label>
+                <input
+                  id="link-search"
+                  className="rp-input"
+                  type="search"
+                  value={linkQuery}
+                  onChange={(e) => setLinkQuery(e.target.value)}
+                  placeholder="Name or phone…"
+                />
+                <button className="rp-btn-outline" type="submit" disabled={linkBusy}>
+                  Find
+                </button>
+              </form>
+              {linkMatches.length > 0 && (
+                <ul className="cg-matches">
+                  {linkMatches.map((c) => (
+                    <li key={c.id}>
+                      <button
+                        type="button"
+                        disabled={linkBusy}
+                        onClick={() => void linkCustomerToThread(c.id)}
+                      >
+                        <strong>{c.name ?? "Unnamed customer"}</strong>
+                        <span className="muted">
+                          {contactOf(c) ?? "No contact"} · {c.order_count} orders
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {linkStatus && (
+                <p className="muted" role="status" style={{ fontSize: "12px" }}>
+                  {linkStatus}
+                </p>
+              )}
+            </div>
           </div>
         ) : (
           <div className="msg-context-stack">
@@ -742,15 +932,15 @@ function MessagesInboxView() {
               <dl className="msg-context-stats">
                 <div>
                   <dt>Lifetime spend</dt>
-                  <dd>{formatMoney(selected.total_purchase_amount, selected.currency)}</dd>
+                  <dd>{formatMoney(selected.total_spend, selected.currency)}</dd>
                 </div>
                 <div>
                   <dt>Qualifying orders</dt>
-                  <dd>{selected.previous_order_count}</dd>
+                  <dd>{selected.order_count}</dd>
                 </div>
                 <div>
                   <dt>Last purchase</dt>
-                  <dd>{formatDate(selected.last_purchase_date)}</dd>
+                  <dd>{formatDate(selected.last_purchase_at)}</dd>
                 </div>
               </dl>
             </div>
