@@ -48,6 +48,8 @@ jobs:
       # file left on the host cannot change what gets deployed.
       - name: Deploy
         run: |
+          echo "path length: ${#DEPLOY_PATH}"
+          echo "path starts with: ${DEPLOY_PATH:0:1}"
           ssh -i ~/.ssh/deploy_key "$DEPLOY_USER@$DEPLOY_HOST" \
             "DEPLOY_PATH='$DEPLOY_PATH' bash -s" <<'REMOTE'
           set -euo pipefail
