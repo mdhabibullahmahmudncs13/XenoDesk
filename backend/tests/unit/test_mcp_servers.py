@@ -10,6 +10,11 @@ import pytest
 from fastapi import FastAPI
 from starlette.testclient import TestClient
 
+# The MCP SDK is an optional extra. Without it this module cannot even be
+# imported, so skip it rather than failing collection — the marker filter
+# ("-m 'not mcp'") applies after collection and cannot prevent the import.
+pytest.importorskip("mcp", reason="the optional [mcp] extra is not installed")
+
 from xenovarients.core.config import get_settings
 from xenovarients.platform.mcp import external
 from xenovarients.platform.mcp.app import SERVERS, create_mcp_app, mcp_lifespan
