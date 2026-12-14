@@ -50,9 +50,12 @@ jobs:
         run: |
           echo "path length: ${#DEPLOY_PATH}"
           echo "path starts with: ${DEPLOY_PATH:0:1}"
+          echo "user length: ${#DEPLOY_USER}"
+          echo "host length: ${#DEPLOY_HOST}"
           ssh -i ~/.ssh/deploy_key "$DEPLOY_USER@$DEPLOY_HOST" \
             "DEPLOY_PATH='$DEPLOY_PATH' bash -s" <<'REMOTE'
           set -euo pipefail
+          echo "remote user: $(id -un) home: $HOME"
           cd "${DEPLOY_PATH:-$HOME/xenodesk}"
 
           git fetch --prune --depth=1 origin master
