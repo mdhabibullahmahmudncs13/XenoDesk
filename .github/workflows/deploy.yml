@@ -60,6 +60,9 @@ jobs:
           echo "remote path length: ${#DEPLOY_PATH}"
           echo "remote path sha: $(printf %s "$DEPLOY_PATH" | sha256sum | cut -c1-12)"
           echo "remote ls: $(ls -d "$DEPLOY_PATH" 2>&1 | wc -l)"
+          echo "remote is dir: $(test -d "$DEPLOY_PATH" && echo yes || echo no)"
+          echo "remote is link: $(test -L "$DEPLOY_PATH" && echo yes || echo no)"
+          echo "remote tail: $(printf %s "$DEPLOY_PATH" | tail -c 6 | od -An -tx1 | tr -d ' \n')"
           cd "${DEPLOY_PATH:-$HOME/xenodesk}"
 
           git fetch --prune --depth=1 origin master
