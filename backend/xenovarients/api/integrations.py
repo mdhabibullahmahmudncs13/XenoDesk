@@ -52,10 +52,15 @@ _META_SETTING_KEYS = (
 # The Instagram messaging permission is ``instagram_manage_messages`` — there is no
 # ``instagram_messaging`` scope, and asking for one fails the whole dialog with
 # "Invalid Scope" before the user ever sees the app.
+#
+# ``whatsapp_business_management`` is what makes the phone-number picker work:
+# listing a WABA's numbers walks /me/businesses -> owned_whatsapp_business_accounts
+# -> phone_numbers, and every one of those reads needs it. Without it the picker
+# comes back empty even though messaging itself would work.
 _OAUTH_SCOPES = (
     "pages_show_list,pages_messaging,pages_manage_metadata,"
     "instagram_basic,instagram_manage_messages,"
-    "whatsapp_business_messaging,business_management"
+    "whatsapp_business_messaging,whatsapp_business_management,business_management"
 )
 
 

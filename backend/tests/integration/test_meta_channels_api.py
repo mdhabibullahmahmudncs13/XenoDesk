@@ -69,6 +69,9 @@ async def test_the_oauth_url_asks_for_the_instagram_and_whatsapp_scopes(
     assert "instagram_manage_messages" in scope
     assert "instagram_basic" in scope
     assert "whatsapp_business_messaging" in scope
+    # Reading a WABA's phone numbers needs the management scope; without it the
+    # picker comes back empty.
+    assert "whatsapp_business_management" in scope
     assert "business_management" in scope
     assert "instagram_messaging" not in scope
 
