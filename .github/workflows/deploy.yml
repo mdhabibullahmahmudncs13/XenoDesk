@@ -56,6 +56,10 @@ jobs:
             "DEPLOY_PATH='$DEPLOY_PATH' bash -s" <<'REMOTE'
           set -euo pipefail
           echo "remote user: $(id -un) home: $HOME"
+          # Numbers only: the log masker hides anything that matches a secret.
+          echo "remote path length: ${#DEPLOY_PATH}"
+          echo "remote path sha: $(printf %s "$DEPLOY_PATH" | sha256sum | cut -c1-12)"
+          echo "remote ls: $(ls -d "$DEPLOY_PATH" 2>&1 | wc -l)"
           cd "${DEPLOY_PATH:-$HOME/xenodesk}"
 
           git fetch --prune --depth=1 origin master
