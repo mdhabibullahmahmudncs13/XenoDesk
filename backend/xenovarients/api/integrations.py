@@ -49,9 +49,15 @@ _META_SETTING_KEYS = (
 # One OAuth flow covers all three channels: Facebook Login returns a user token,
 # which is then exchanged for the Page, Instagram and WhatsApp tokens.
 #
-# The Instagram messaging permission is ``instagram_manage_messages`` — there is no
-# ``instagram_messaging`` scope, and asking for one fails the whole dialog with
-# "Invalid Scope" before the user ever sees the app.
+# ``instagram_manage_messages`` is deliberately absent. Meta now refuses it on the
+# Facebook Login dialog with "Invalid Scopes: instagram_manage_messages" — that
+# permission belongs to the legacy Page-linked flow, and newer apps must use the
+# Instagram Login flow (``instagram_business_*`` scopes plus a ``config_id``).
+# One invalid scope fails the whole dialog, so asking for it blocks Messenger and
+# WhatsApp too. Linking the Instagram account still works: the callback reads
+# ``instagram_business_account`` off each Page, which ``pages_show_list`` covers.
+# Only sending to Instagram DMs needs the messaging permission, so re-add it (or
+# move to Instagram Login) once Meta grants access.
 #
 # ``whatsapp_business_management`` is what makes the phone-number picker work:
 # listing a WABA's numbers walks /me/businesses -> owned_whatsapp_business_accounts
@@ -59,7 +65,7 @@ _META_SETTING_KEYS = (
 # comes back empty even though messaging itself would work.
 _OAUTH_SCOPES = (
     "pages_show_list,pages_messaging,pages_manage_metadata,"
-    "instagram_basic,instagram_manage_messages,"
+    "instagram_basic,"
     "whatsapp_business_messaging,whatsapp_business_management,business_management"
 )
 

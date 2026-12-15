@@ -66,7 +66,6 @@ async def test_the_oauth_url_asks_for_the_instagram_and_whatsapp_scopes(
     scope = parse_qs(urlparse(url).query)["scope"][0]
     assert "pages_messaging" in scope
     # Meta rejects an unknown scope with "Invalid Scope" and fails the whole dialog.
-    assert "instagram_manage_messages" in scope
     assert "instagram_basic" in scope
     assert "whatsapp_business_messaging" in scope
     # Reading a WABA's phone numbers needs the management scope; without it the
@@ -74,6 +73,9 @@ async def test_the_oauth_url_asks_for_the_instagram_and_whatsapp_scopes(
     assert "whatsapp_business_management" in scope
     assert "business_management" in scope
     assert "instagram_messaging" not in scope
+    # Meta refuses this one on the Facebook Login dialog ("Invalid Scopes"), and a
+    # single invalid scope blocks Messenger and WhatsApp as well.
+    assert "instagram_manage_messages" not in scope
 
 
 @pytest.mark.asyncio
