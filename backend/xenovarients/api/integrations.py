@@ -67,8 +67,19 @@ _META_SETTING_KEYS = (
 # listing a WABA's numbers walks /me/businesses -> owned_whatsapp_business_accounts
 # -> phone_numbers, and every one of those reads needs it. Without it the picker
 # comes back empty even though messaging itself would work.
+#
+# ``pages_read_engagement`` gates every Page-node identity read: /me,
+# /{page}?fields=id,name and /{page}?fields=instagram_business_account. Without it
+# ``POST /meta/test`` answers "(#100) ... requires the 'pages_read_engagement'
+# permission", because it probes /me. It is NOT needed for /{page}/conversations or
+# /{page}/subscribed_apps, which keep working without it.
+#
+# Sequencing rule: never add a scope before Meta has granted it to the app. One
+# ungranted scope fails the whole dialog and takes Messenger and WhatsApp down
+# with it. Confirmed granted on this app (app id 1456997743078188) via
+# GET /me/permissions on 2026-12-17 before this was added.
 _OAUTH_SCOPES = (
-    "pages_show_list,pages_messaging,pages_manage_metadata,"
+    "pages_show_list,pages_messaging,pages_manage_metadata,pages_read_engagement,"
     "instagram_basic,"
     "whatsapp_business_messaging,whatsapp_business_management,business_management"
 )

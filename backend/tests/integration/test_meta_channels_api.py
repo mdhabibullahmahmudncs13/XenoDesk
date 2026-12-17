@@ -72,6 +72,9 @@ async def test_the_oauth_url_asks_for_the_instagram_and_whatsapp_scopes(
     # picker comes back empty.
     assert "whatsapp_business_management" in scope
     assert "business_management" in scope
+    # Every Page-node identity read needs it, including the /me probe POST /meta/test
+    # makes. It is requested only because Meta granted it to this app.
+    assert "pages_read_engagement" in scope
     assert "instagram_messaging" not in scope
     # Meta refuses this one on the Facebook Login dialog ("Invalid Scopes"), and a
     # single invalid scope blocks Messenger and WhatsApp as well.
