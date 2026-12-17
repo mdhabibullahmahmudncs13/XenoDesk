@@ -33,6 +33,22 @@ async function fetchApiResponse(path: string, init?: RequestInit): Promise<Respo
     credentials: "include",
   });
   if (!response.ok) {
+    // An expired token used to surface as the raw backend sentence "Invalid or
+    // expired access token." in whatever screen the user happened to be on. The
+    // token lasts 30 minutes and there is no refresh endpoint, so send them to
+    // sign in again instead. 401 only — a 403 is a role problem the screen should
+    // still explain, not a reason to sign the user out.
+    if (response.status === 401 && typeof window !== "undefined") {
+      const { pathname } = window.location;
+      if (pathname !== "/login" && pathname !== "/auth/login") {
+        clearAccessToken();
+        // A full navigation, not a router push: this module has no router, and a
+        // soft navigation would leave AppShell's event stream and poll timer alive
+        // to fail the same way again.
+        window.location.assign("/login");
+      }
+      throw new Error("Your session has expired. Redirecting to sign in.");
+    }
     // The API answers with problem+json whose `detail` is written for a human; show
     // that sentence instead of "Request failed (400)".
     let detail = `Request failed (${response.status})`;
