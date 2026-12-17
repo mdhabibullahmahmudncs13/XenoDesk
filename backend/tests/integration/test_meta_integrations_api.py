@@ -21,6 +21,8 @@ def _fake_graph(
     *,
     subscribe_status: int = 200,
     subscribe_body: dict | None = None,
+    subscribed_apps_status: int = 200,
+    subscribed_apps_body: dict | None = None,
     me_body: dict | None = None,
 ) -> list[dict]:
     """Patch ``httpx.AsyncClient`` with a recording stub and return its call log.
@@ -28,6 +30,9 @@ def _fake_graph(
     ``PUT /meta`` now subscribes the Page, so the patch has to be in place before the
     first save — otherwise the real client reaches graph.facebook.com from the test
     database. The log records every POST so the subscription call can be asserted.
+
+    The subscription outcome comes from a read-back GET, not from the POST body:
+    Meta answers a request that changed nothing with ``{"success": true}``.
     """
     calls: list[dict] = []
 
@@ -51,6 +56,20 @@ def _fake_graph(
 
         async def get(self, url, params=None, headers=None):
             calls.append({"method": "GET", "url": url, "params": params, "headers": headers})
+            # The read-back of the subscription, which decides whether it worked.
+            if url.endswith("/subscribed_apps"):
+                return FakeResp(
+                    subscribed_apps_status,
+                    subscribed_apps_body
+                    or {
+                        "data": [
+                            {
+                                "id": "55443322",
+                                "subscribed_fields": ["messages", "messaging_postbacks"],
+                            }
+                        ]
+                    },
+                )
             assert url == f"{channels.META_GRAPH_URL}/me"
             assert headers == {"Authorization": "Bearer EAA-page-token-abc"}
             return FakeResp(200, me_body or {"id": "99887766", "name": "Dhaka Shop Official"})
@@ -217,6 +236,108 @@ async def test_a_refused_subscription_is_reported_not_swallowed(
         assert again.status_code == 200
         assert again.json()["page_subscribed"] is False
         assert again.json()["page_subscribe_error"] == body["page_subscribe_error"]
+    finally:
+        await client.delete("/api/v1/integrations/meta", headers=owner_headers)
+        await client.put(
+            "/api/v1/integrations/meta",
+            headers=owner_headers,
+            json={"meta_app_secret": "webhook-secret-for-tests"},
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_meta_claims_but_does_not_perform_is_reported(
+    client: AsyncClient, businesses, users_and_memberships, monkeypatch
+):
+    """Meta answers a POST that changed nothing with ``{"success": true}``.
+
+    A page token without ``pages_manage_metadata`` gets exactly that: HTTP 200 and
+    ``{"success": true}``, while the Page stays unsubscribed and receives no inbound
+    messages. Trusting the POST body reported a healthy connection, so the outcome
+    has to come from the read-back.
+    """
+    business_one, _ = businesses
+    owner, _, _, _ = users_and_memberships
+    owner_headers = _auth(owner, business_one, "owner")
+
+    _fake_graph(
+        monkeypatch,
+        subscribe_status=200,
+        subscribe_body={"success": True},
+        subscribed_apps_status=403,
+        subscribed_apps_body={
+            "error": {
+                "message": "(#200) Requires pages_manage_metadata permission to manage the object",
+                "type": "OAuthException",
+                "code": 200,
+            }
+        },
+    )
+
+    res = await client.put(
+        "/api/v1/integrations/meta",
+        headers=owner_headers,
+        json={
+            "meta_page_id": "99887766",
+            "meta_page_name": "Dhaka Shop",
+            "meta_app_id": "55443322",
+            "meta_app_secret": "app-secret-123",
+            "meta_page_access_token": "EAA-page-token-abc",
+        },
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    # Meta said success; the read-back says otherwise, and the read-back wins.
+    assert body["page_subscribed"] is False
+    assert "pages_manage_metadata" in body["page_subscribe_error"]
+
+    try:
+        again = await client.get("/api/v1/integrations/meta", headers=owner_headers)
+        assert again.status_code == 200
+        assert again.json()["page_subscribed"] is False
+    finally:
+        await client.delete("/api/v1/integrations/meta", headers=owner_headers)
+        await client.put(
+            "/api/v1/integrations/meta",
+            headers=owner_headers,
+            json={"meta_app_secret": "webhook-secret-for-tests"},
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_to_another_app_does_not_count(
+    client: AsyncClient, businesses, users_and_memberships, monkeypatch
+):
+    """A read-back row for a different app is not this Page's subscription."""
+    business_one, _ = businesses
+    owner, _, _, _ = users_and_memberships
+    owner_headers = _auth(owner, business_one, "owner")
+
+    _fake_graph(
+        monkeypatch,
+        subscribed_apps_body={
+            "data": [{"id": "99999999", "subscribed_fields": ["messages"]}]
+        },
+    )
+
+    res = await client.put(
+        "/api/v1/integrations/meta",
+        headers=owner_headers,
+        json={
+            "meta_page_id": "99887766",
+            "meta_page_name": "Dhaka Shop",
+            "meta_app_id": "55443322",
+            "meta_app_secret": "app-secret-123",
+            "meta_page_access_token": "EAA-page-token-abc",
+        },
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["page_subscribed"] is False
+
+    try:
+        again = await client.get("/api/v1/integrations/meta", headers=owner_headers)
+        assert again.status_code == 200
+        assert again.json()["page_subscribed"] is False
     finally:
         await client.delete("/api/v1/integrations/meta", headers=owner_headers)
         await client.put(

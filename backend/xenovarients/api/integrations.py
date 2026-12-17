@@ -336,7 +336,10 @@ async def save_meta_integration(
         get_settings().meta_page_access_token or ""
     )
     if page_id and page_token:
-        _record_subscription(cfg, await _subscribe_page_webhook(page_id, page_token))
+        app_id = str(cfg.get("meta_app_id") or get_settings().meta_app_id or "")
+        _record_subscription(
+            cfg, await _subscribe_page_webhook(page_id, page_token, app_id=app_id)
+        )
 
     cfg["meta_updated_at"] = datetime.now(UTC).isoformat()
     business.settings = cfg
@@ -404,18 +407,28 @@ class _SubscribeResult:
     error: str | None = None
 
 
-async def _subscribe_page_webhook(page_id: str, page_token: str) -> _SubscribeResult:
+async def _subscribe_page_webhook(
+    page_id: str, page_token: str, app_id: str = ""
+) -> _SubscribeResult:
     """Subscribe the Page to this app's webhook fields, and report what Meta said.
 
     Never raises. Every caller is in a flow that must still complete — the OAuth
     callback has to return its redirect, ``PUT /meta`` has to persist the
     credentials the operator just pasted — so a Meta refusal is returned, not
     thrown, and a lost subscription can no longer look like a successful one.
+
+    The POST alone cannot be trusted. Meta answers a request that changed nothing
+    with ``{"success": true}``, which is what a token without
+    ``pages_manage_metadata`` gets — the Page stays unsubscribed and receives no
+    inbound messages while the caller is told it worked. Only the read-back shows
+    what actually happened, so the outcome comes from that.
     """
+    url = f"{META_GRAPH_URL}/{page_id}/subscribed_apps"
+    headers = {"Authorization": f"Bearer {page_token}"}
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(
-                f"{META_GRAPH_URL}/{page_id}/subscribed_apps",
+                url,
                 params={
                     # Page-level fields only. ``instagram_messages`` is not one: Meta
                     # rejects the whole POST with "(#100) Param subscribed_fields[2]
@@ -426,26 +439,51 @@ async def _subscribe_page_webhook(page_id: str, page_token: str) -> _SubscribeRe
                 },
                 # The bearer header, not a query parameter, so the token stays out
                 # of URLs and logs. ``/meta/test`` already sends it this way.
-                headers={"Authorization": f"Bearer {page_token}"},
+                headers=headers,
+            )
+            try:
+                posted = resp.json()
+            except ValueError:
+                posted = {}
+            # Meta answers a refusal with an ``error`` object, whether or not it
+            # also chose a 4xx status, so read the body and only fall back to the code.
+            error = posted.get("error") if isinstance(posted, dict) else None
+            if resp.status_code >= 400 or error:
+                message = error.get("message") if isinstance(error, dict) else None
+                if not message:
+                    message = "Meta refused."
+                    if resp.status_code >= 400:
+                        message = f"Meta returned HTTP {resp.status_code}."
+                return _SubscribeResult(ok=False, error=str(message))
+
+            check = await client.get(url, headers=headers)
+            try:
+                confirmed = check.json()
+            except ValueError:
+                confirmed = {}
+            problem = confirmed.get("error") if isinstance(confirmed, dict) else None
+            if check.status_code >= 400 or problem:
+                message = problem.get("message") if isinstance(problem, dict) else None
+                if not message:
+                    message = f"Meta returned HTTP {check.status_code}."
+                return _SubscribeResult(
+                    ok=False,
+                    error=f"Meta accepted the request but the Page is not subscribed: {message}",
+                )
+            rows = confirmed.get("data") if isinstance(confirmed, dict) else None
+            for row in rows or []:
+                if not isinstance(row, dict):
+                    continue
+                if app_id and str(row.get("id") or "") != app_id:
+                    continue
+                if "messages" in (row.get("subscribed_fields") or []):
+                    return _SubscribeResult(ok=True)
+            return _SubscribeResult(
+                ok=False,
+                error="Meta accepted the request but the Page is not subscribed to messages.",
             )
     except (httpx.HTTPError, ValueError) as exc:
         return _SubscribeResult(ok=False, error=f"Could not reach Meta: {exc}")
-
-    try:
-        data = resp.json()
-    except ValueError:
-        data = {}
-    # Meta answers a refusal with an ``error`` object, whether or not it also chose
-    # a 4xx status, so read the message from the body and only fall back to the code.
-    error = data.get("error") if isinstance(data, dict) else None
-    if resp.status_code >= 400 or error:
-        message = error.get("message") if isinstance(error, dict) else None
-        if not message:
-            message = "Meta refused."
-            if resp.status_code >= 400:
-                message = f"Meta returned HTTP {resp.status_code}."
-        return _SubscribeResult(ok=False, error=str(message))
-    return _SubscribeResult(ok=True)
 
 
 def _record_subscription(cfg: dict[str, Any], result: _SubscribeResult) -> None:
@@ -466,6 +504,7 @@ async def _save_connected_page(
     page_token: str,
     instagram_id: str | None = None,
     instagram_name: str | None = None,
+    app_id: str = "",
 ) -> None:
     cfg: dict[str, Any] = dict(business.settings) if isinstance(business.settings, dict) else {}
     cfg["meta_page_id"] = page_id
@@ -480,7 +519,9 @@ async def _save_connected_page(
         cfg["meta_instagram_access_token"] = encrypt_secret(page_token)
     cfg["meta_updated_at"] = datetime.now(UTC).isoformat()
     # Before the reassignment, so the outcome is persisted with everything else.
-    _record_subscription(cfg, await _subscribe_page_webhook(page_id, page_token))
+    _record_subscription(
+        cfg, await _subscribe_page_webhook(page_id, page_token, app_id=app_id)
+    )
     business.settings = cfg
 
 
@@ -770,6 +811,7 @@ async def meta_oauth_callback(
                 page_token=chosen["access_token"],
                 instagram_id=ig[0] if ig else None,
                 instagram_name=ig[1] if ig else None,
+                app_id=app_id,
             )
             await _save_whatsapp(business, chosen_whatsapp)
             await audit.record(
@@ -842,6 +884,7 @@ async def select_pending_meta_page(
         page_token=chosen["access_token"],
         instagram_id=chosen.get("instagram_id") or None,
         instagram_name=chosen.get("instagram_name") or None,
+        app_id=str(cfg.get("meta_app_id") or get_settings().meta_app_id or ""),
     )
     after = _build_meta_out(business).model_dump(mode="json")
     await audit.record(
