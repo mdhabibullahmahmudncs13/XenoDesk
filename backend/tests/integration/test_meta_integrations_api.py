@@ -111,7 +111,11 @@ async def test_meta_integration_crud_test_and_rbac(
     subscribe_calls = [c for c in calls if c["method"] == "POST"]
     assert len(subscribe_calls) == 1
     assert subscribe_calls[0]["url"] == f"{channels.META_GRAPH_URL}/99887766/subscribed_apps"
-    assert "messages" in subscribe_calls[0]["params"]["subscribed_fields"]
+    fields = subscribe_calls[0]["params"]["subscribed_fields"].split(",")
+    assert "messages" in fields
+    # Meta rejects the entire POST if one field is not a page-level field, which
+    # left the Page subscribed to nothing. instagram_messages is not one.
+    assert "instagram_messages" not in fields
     # The token rides in the header, never in the query string.
     assert subscribe_calls[0]["headers"] == {"Authorization": "Bearer EAA-page-token-abc"}
 
@@ -183,7 +187,7 @@ async def test_a_refused_subscription_is_reported_not_swallowed(
         subscribe_status=400,
         subscribe_body={
             "error": {
-                "message": "(#100) The field instagram_messages is not supported.",
+                "message": "(#100) Param subscribed_fields[0] must be one of {feed, messages}.",
                 "code": 100,
             }
         },
@@ -204,7 +208,7 @@ async def test_a_refused_subscription_is_reported_not_swallowed(
     body = res.json()
     assert body["has_page_token"] is True
     assert body["page_subscribed"] is False
-    assert "instagram_messages" in body["page_subscribe_error"]
+    assert "subscribed_fields" in body["page_subscribe_error"]
     assert body["page_subscribed_at"]
 
     try:

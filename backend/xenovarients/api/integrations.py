@@ -406,9 +406,12 @@ async def _subscribe_page_webhook(page_id: str, page_token: str) -> _SubscribeRe
             resp = await client.post(
                 f"{META_GRAPH_URL}/{page_id}/subscribed_apps",
                 params={
-                    # ``instagram_messages`` rides on the same Page subscription —
-                    # a Page-linked Instagram account is covered by its Page.
-                    "subscribed_fields": "messages,messaging_postbacks,instagram_messages",
+                    # Page-level fields only. ``instagram_messages`` is not one: Meta
+                    # rejects the whole POST with "(#100) Param subscribed_fields[2]
+                    # must be one of {...}" when it is present, so sending it left the
+                    # Page unsubscribed to everything. Instagram DMs need their own
+                    # subscription on the ``instagram`` object.
+                    "subscribed_fields": "messages,messaging_postbacks",
                 },
                 # The bearer header, not a query parameter, so the token stays out
                 # of URLs and logs. ``/meta/test`` already sends it this way.
