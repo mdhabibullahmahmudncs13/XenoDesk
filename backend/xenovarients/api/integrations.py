@@ -813,7 +813,8 @@ async def meta_oauth_callback(
                 instagram_name=ig[1] if ig else None,
                 app_id=app_id,
             )
-            await _save_whatsapp(business, chosen_whatsapp)
+            # Not awaited: _save_whatsapp only writes to business.settings.
+            _save_whatsapp(business, chosen_whatsapp)
             await audit.record(
                 session,
                 business_id=business.id,
