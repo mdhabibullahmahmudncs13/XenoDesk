@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -22,6 +24,12 @@ from xenovarients.api.errors import BadRequest, NotFound
 from xenovarients.core.config import get_settings
 from xenovarients.core.security import decrypt_secret, encrypt_secret
 from xenovarients.db.session import SessionLocal
+from xenovarients.db.tenant import (
+    bind_tenant,
+    clear_tenant,
+    install_tenant_filter,
+    reset_tenant,
+)
 from xenovarients.models.tenancy import Business
 from xenovarients.platform import audit
 from xenovarients.platform.audit import AuditAction
@@ -669,6 +677,31 @@ async def start_meta_oauth(
     )
 
 
+@asynccontextmanager
+async def _tenant_bound_session(business_id: uuid.UUID) -> AsyncIterator[AsyncSession]:
+    """A session bound to ``business_id`` on both isolation layers, for the callback.
+
+    Every other endpoint gets this from ``get_tenant_session``. The OAuth callback
+    cannot: Meta calls it, so there is no bearer token and no ``Principal`` to read a
+    tenant from — the business comes from the signed state instead. Without the
+    Postgres ``app.business_id`` variable the RLS policy on ``audit_log`` rejects the
+    audit row and the callback 500s at ``commit()``, after Meta has already accepted
+    the Page subscription — so the connection half-succeeds and cannot be retried
+    without leaving Meta-side state behind.
+    """
+    async with SessionLocal() as session:
+        install_tenant_filter(session)
+        try:
+            await bind_tenant(session, str(business_id))
+            yield session
+        finally:
+            # Clear the variable before the connection returns to the pool, on every
+            # return path — including the error redirects.
+            await session.rollback()
+            await clear_tenant(session)
+            reset_tenant()
+
+
 @router.get("/meta/oauth/callback")
 async def meta_oauth_callback(
     code: str | None = None,
@@ -710,7 +743,7 @@ async def meta_oauth_callback(
     business_id = uuid.UUID(str(claims["business_id"]))
     user_id = uuid.UUID(str(claims["user_id"]))
 
-    async with SessionLocal() as session:
+    async with _tenant_bound_session(business_id) as session:
         business = await session.scalar(
             select(Business).where(Business.id == business_id).with_for_update()
         )
