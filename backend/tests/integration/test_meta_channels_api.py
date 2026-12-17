@@ -236,3 +236,7 @@ async def test_disconnecting_clears_the_instagram_and_whatsapp_keys(
         assert "meta_instagram_access_token" not in cfg
         assert "meta_whatsapp_access_token" not in cfg
         assert "meta_whatsapp_phone_number_id" not in cfg
+        # The subscription outcome is per-connection state, so it goes too.
+        assert "meta_page_subscribed" not in cfg
+        assert "meta_page_subscribed_at" not in cfg
+        assert "meta_page_subscribe_error" not in cfg

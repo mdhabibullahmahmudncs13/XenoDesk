@@ -16,6 +16,55 @@ def _auth(user, business, role: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _fake_graph(
+    monkeypatch,
+    *,
+    subscribe_status: int = 200,
+    subscribe_body: dict | None = None,
+    me_body: dict | None = None,
+) -> list[dict]:
+    """Patch ``httpx.AsyncClient`` with a recording stub and return its call log.
+
+    ``PUT /meta`` now subscribes the Page, so the patch has to be in place before the
+    first save — otherwise the real client reaches graph.facebook.com from the test
+    database. The log records every POST so the subscription call can be asserted.
+    """
+    calls: list[dict] = []
+
+    class FakeResp:
+        def __init__(self, status_code: int, body: dict):
+            self.status_code = status_code
+            self._body = body
+
+        def json(self):
+            return self._body
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, params=None, headers=None):
+            calls.append({"method": "GET", "url": url, "params": params, "headers": headers})
+            assert url == f"{channels.META_GRAPH_URL}/me"
+            assert headers == {"Authorization": "Bearer EAA-page-token-abc"}
+            return FakeResp(200, me_body or {"id": "99887766", "name": "Dhaka Shop Official"})
+
+        async def post(self, url, params=None, headers=None):
+            calls.append({"method": "POST", "url": url, "params": params, "headers": headers})
+            return FakeResp(subscribe_status, subscribe_body or {"success": True})
+
+    import xenovarients.api.integrations as integrations_api
+
+    monkeypatch.setattr(integrations_api.httpx, "AsyncClient", FakeClient)
+    return calls
+
+
 @pytest.mark.asyncio
 async def test_meta_integration_crud_test_and_rbac(
     client: AsyncClient, businesses, users_and_memberships, monkeypatch
@@ -24,6 +73,8 @@ async def test_meta_integration_crud_test_and_rbac(
     owner, staff, _, _ = users_and_memberships
     owner_headers = _auth(owner, business_one, "owner")
     staff_headers = _auth(staff, business_two, "staff")
+
+    calls = _fake_graph(monkeypatch)
 
     # Staff cannot view or edit admin integration secrets
     forbidden = await client.get("/api/v1/integrations/meta", headers=staff_headers)
@@ -54,6 +105,16 @@ async def test_meta_integration_crud_test_and_rbac(
     assert "EAA-page-token-abc" not in put_res.text
     assert "app-secret-123" not in put_res.text
 
+    # Saving credentials subscribes the Page, so inbound messages are actually delivered.
+    assert saved["page_subscribed"] is True
+    assert saved["page_subscribe_error"] is None
+    subscribe_calls = [c for c in calls if c["method"] == "POST"]
+    assert len(subscribe_calls) == 1
+    assert subscribe_calls[0]["url"] == f"{channels.META_GRAPH_URL}/99887766/subscribed_apps"
+    assert "messages" in subscribe_calls[0]["params"]["subscribed_fields"]
+    # The token rides in the header, never in the query string.
+    assert subscribe_calls[0]["headers"] == {"Authorization": "Bearer EAA-page-token-abc"}
+
     # Updating non-secret field without re-entering secrets keeps existing secrets intact
     put_partial = await client.put(
         "/api/v1/integrations/meta",
@@ -77,31 +138,7 @@ async def test_meta_integration_crud_test_and_rbac(
     assert verify_ok.status_code == 200
     assert verify_ok.text == "ch99"
 
-    # Mock Graph API `/me` check in test endpoint
-    class FakeResp:
-        status_code = 200
-
-        def json(self):
-            return {"id": "99887766", "name": "Dhaka Shop Official"}
-
-    class FakeClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return False
-
-        async def get(self, url, params=None, headers=None):
-            assert url == f"{channels.META_GRAPH_URL}/me"
-            assert headers == {"Authorization": "Bearer EAA-page-token-abc"}
-            return FakeResp()
-
-    import xenovarients.api.integrations as integrations_api
-
-    monkeypatch.setattr(integrations_api.httpx, "AsyncClient", FakeClient)
+    # The Graph API `/me` check in the test endpoint is served by the same stub.
     test_res = await client.post("/api/v1/integrations/meta/test", headers=owner_headers)
     assert test_res.status_code == 200
     assert test_res.json()["ok"] is True
@@ -114,8 +151,70 @@ async def test_meta_integration_crud_test_and_rbac(
         assert del_res.json()["connected"] is False
         assert del_res.json()["has_app_secret"] is False
         assert del_res.json()["has_page_token"] is False
+        assert del_res.json()["page_subscribed"] is None
     finally:
         # Preserve session-scoped fixture webhook_secret for subsequent webhook tests.
+        # No page id or token is sent, so this must not attempt a subscription.
+        before = len([c for c in calls if c["method"] == "POST"])
+        await client.put(
+            "/api/v1/integrations/meta",
+            headers=owner_headers,
+            json={"meta_app_secret": "webhook-secret-for-tests"},
+        )
+        assert len([c for c in calls if c["method"] == "POST"]) == before
+
+
+@pytest.mark.asyncio
+async def test_a_refused_subscription_is_reported_not_swallowed(
+    client: AsyncClient, businesses, users_and_memberships, monkeypatch
+):
+    """The defect this guards: a failed subscription used to look like a good one.
+
+    ``_subscribe_page_webhook`` discarded the response and swallowed every
+    ``httpx.HTTPError``, so an unsubscribed Page — which receives no inbound
+    messages at all — reported a healthy connection.
+    """
+    business_one, _ = businesses
+    owner, _, _, _ = users_and_memberships
+    owner_headers = _auth(owner, business_one, "owner")
+
+    _fake_graph(
+        monkeypatch,
+        subscribe_status=400,
+        subscribe_body={
+            "error": {
+                "message": "(#100) The field instagram_messages is not supported.",
+                "code": 100,
+            }
+        },
+    )
+
+    res = await client.put(
+        "/api/v1/integrations/meta",
+        headers=owner_headers,
+        json={
+            "meta_page_id": "99887766",
+            "meta_page_name": "Dhaka Shop",
+            "meta_app_secret": "app-secret-123",
+            "meta_page_access_token": "EAA-page-token-abc",
+        },
+    )
+    # The credentials are still saved — a Meta refusal must not lose what was pasted.
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["has_page_token"] is True
+    assert body["page_subscribed"] is False
+    assert "instagram_messages" in body["page_subscribe_error"]
+    assert body["page_subscribed_at"]
+
+    try:
+        # A later read reports the same failure; GET /meta never calls Graph itself.
+        again = await client.get("/api/v1/integrations/meta", headers=owner_headers)
+        assert again.status_code == 200
+        assert again.json()["page_subscribed"] is False
+        assert again.json()["page_subscribe_error"] == body["page_subscribe_error"]
+    finally:
+        await client.delete("/api/v1/integrations/meta", headers=owner_headers)
         await client.put(
             "/api/v1/integrations/meta",
             headers=owner_headers,

@@ -22,6 +22,11 @@ type MetaIntegration = {
   pending_page_count?: number;
   supported_media: string[];
   updated_at: string | null;
+  // `null` means the subscription was never attempted, which is different from a
+  // failed one — a Page that was never subscribed receives no messages at all.
+  page_subscribed?: boolean | null;
+  page_subscribed_at?: string | null;
+  page_subscribe_error?: string | null;
 };
 
 type MetaPageOption = {
@@ -326,6 +331,18 @@ export function MetaBusinessSuite({ showReviewLink = false }: { showReviewLink?:
                 </li>
                 <li>
                   <strong>Page Access Token:</strong> {meta.has_page_token ? "Saved" : "Missing"}
+                </li>
+                <li>
+                  <strong>Webhook Subscription:</strong>{" "}
+                  {meta.page_subscribed === true ? (
+                    "Subscribed"
+                  ) : meta.page_subscribed === false ? (
+                    <span className="error-text">
+                      Failed — {meta.page_subscribe_error ?? "Meta refused the subscription"}
+                    </span>
+                  ) : (
+                    "Not attempted yet"
+                  )}
                 </li>
                 <li>
                   <strong>Media Ready:</strong> {meta.supported_media.join(", ")}
